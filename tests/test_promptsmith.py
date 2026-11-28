@@ -307,9 +307,9 @@ class TestSkill(unittest.TestCase):
         md = render_skill()
         self.assertIn("improvement loop", md.split("---")[1])
 
-    def test_version_is_1_36_0(self):
+    def test_version_is_1_37_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.36.0")
+        self.assertEqual(promptsmith.__version__, "1.37.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4022,6 +4022,238 @@ class TestSkillSelfCheck(unittest.TestCase):
         self.assertIn("name: promptsmith", text)
 
 
+class TestSkillCheck(unittest.TestCase):
+    """v1.37.0: `skill --check` grades a skill file or a whole folder of
+    skills on the same 6-part rubric — read-only, nothing is rewritten."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _make_folder(self):
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("skills/weak-one/SKILL.md",
+                    TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        self._write("skills/top.md", "# not a skill\n")
+        return "skills"
+
+    def test_check_skill_file_good_scores_100(self):
+        self._tmp_cwd()
+        self._write("one/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        from promptsmith.skill_check import check_skill_file
+        result = check_skill_file("one/SKILL.md")
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(result["grade"], "excellent")
+        self.assertEqual(set(result["parts"]), {
+            "frontmatter", "instructions", "examples",
+            "workflow", "references", "constraints"})
+        self.assertIn(result["weakest"], result["parts"])
+
+    def test_check_skill_file_weak_scores_low(self):
+        self._tmp_cwd()
+        self._write("one/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        from promptsmith.skill_check import check_skill_file
+        result = check_skill_file("one/SKILL.md")
+        self.assertLess(result["score"], 50)
+        self.assertEqual(result["grade"], "weak")
+        self.assertTrue(result["findings"])
+
+    def test_check_skill_file_relative_to_folder(self):
+        self._tmp_cwd()
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        from promptsmith.skill_check import check_skill_file
+        result = check_skill_file("skills/py-helper/SKILL.md",
+                                  folder="skills")
+        self.assertEqual(result["file"], "py-helper/SKILL.md")
+
+    def test_check_folder_counts_and_average(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        from promptsmith.skill_check import check_folder
+        summary = check_folder(folder)
+        self.assertEqual(summary["count"], 3)
+        scores = [r["score"] for r in summary["files"]]
+        self.assertEqual(summary["average"], round(sum(scores) / 3))
+        self.assertEqual(summary["below_70"],
+                         ["stubborn/SKILL.md", "weak-one/SKILL.md"])
+
+    def test_check_folder_weakest_and_best(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        from promptsmith.skill_check import check_folder
+        summary = check_folder(folder)
+        self.assertEqual(summary["weakest"]["file"], "stubborn/SKILL.md")
+        self.assertEqual(summary["best"]["file"], "py-helper/SKILL.md")
+        self.assertEqual(summary["best"]["score"], 100)
+
+    def test_check_folder_empty(self):
+        self._tmp_cwd()
+        os.makedirs("empty", exist_ok=True)
+        from promptsmith.skill_check import check_folder
+        summary = check_folder("empty")
+        self.assertEqual(summary["count"], 0)
+        self.assertEqual(summary["average"], 0)
+        self.assertIsNone(summary["weakest"])
+        self.assertIsNone(summary["best"])
+        self.assertEqual(summary["below_70"], [])
+
+    def test_check_folder_skips_unreadable(self):
+        self._tmp_cwd()
+        self._write("skills/good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        os.makedirs("skills/broken", exist_ok=True)
+        with open("skills/broken/SKILL.md", "wb") as f:
+            f.write(b"\xff\xfe\x00bad bytes")
+        from promptsmith.skill_check import check_folder
+        summary = check_folder("skills")
+        self.assertEqual(summary["count"], 1)
+        self.assertEqual(len(summary["skipped"]), 1)
+        self.assertIn("broken", summary["skipped"][0]["file"])
+
+    def test_check_folder_shallow(self):
+        self._tmp_cwd()
+        self._write("skills/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/nested/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        from promptsmith.skill_check import check_folder
+        self.assertEqual(check_folder("skills", recursive=False)["count"], 1)
+        self.assertEqual(check_folder("skills")["count"], 2)
+
+    def test_check_folder_payload_schema(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        from promptsmith.skill_check import (check_folder,
+                                             check_folder_payload)
+        payload = check_folder_payload(check_folder(folder))
+        self.assertEqual(payload["count"], 3)
+        self.assertEqual(len(payload["files"]), 3)
+        for entry in payload["files"]:
+            for key in ("file", "score", "grade", "parts", "weakest",
+                        "findings"):
+                self.assertIn(key, entry)
+            self.assertNotIn("enhanced", entry)
+
+    def test_cli_folder_text_report(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder])
+        self.assertIn("Skill check", out)
+        self.assertIn("py-helper/SKILL.md", out)
+        self.assertIn("weak-one/SKILL.md", out)
+        self.assertIn("Folder average:", out)
+        self.assertIn("Weakest: stubborn/SKILL.md", out)
+        self.assertIn("Best:    py-helper/SKILL.md", out)
+        self.assertIn("Below 70:", out)
+
+    def test_cli_folder_json_schema(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--json"])
+        data = json.loads(out)
+        self.assertEqual(data["count"], 3)
+        self.assertEqual(len(data["files"]), 3)
+        self.assertIn("average", data)
+        self.assertIn("below_70", data)
+
+    def test_cli_folder_fail_exits_1_when_stubborn(self):
+        self._tmp_cwd()
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "skills", "--fail"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_folder_fail_passes_when_all_good(self):
+        self._tmp_cwd()
+        self._write("skills/good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        out = self._run(["skill", "--check", "skills", "--fail"])
+        self.assertIn("Folder average:", out)
+
+    def test_cli_single_file_text_report(self):
+        self._tmp_cwd()
+        self._write("weak-one/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        out = self._run(["skill", "--check", "weak-one/SKILL.md"])
+        self.assertIn("Skill check", out)
+        for part in ("frontmatter", "instructions", "examples",
+                     "workflow", "references", "constraints"):
+            self.assertIn(part, out)
+        self.assertIn("Skill score:", out)
+        self.assertIn("Findings", out)
+
+    def test_cli_single_file_json_schema(self):
+        self._tmp_cwd()
+        self._write("good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        out = self._run(["skill", "--check", "good/SKILL.md", "--json"])
+        data = json.loads(out)
+        self.assertEqual(data["score"], 100)
+        self.assertEqual(data["grade"], "excellent")
+        self.assertIn("parts", data)
+
+    def test_cli_single_file_fail_exits_1(self):
+        self._tmp_cwd()
+        self._write("weak-one/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "weak-one/SKILL.md", "--fail"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_missing_path_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "no-such-path"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_empty_folder_is_honest(self):
+        self._tmp_cwd()
+        os.makedirs("empty", exist_ok=True)
+        out = self._run(["skill", "--check", "empty"])
+        self.assertIn("No skill files found", out)
+
+    def test_cli_path_without_check_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", folder])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_enhance_with_path_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--enhance"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_folder_shallow(self):
+        self._tmp_cwd()
+        self._write("skills/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/nested/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        out = self._run(["skill", "--check", "skills", "--shallow"])
+        self.assertIn("(1 skills)", out)
+
+    def test_check_exports(self):
+        import promptsmith
+        for name in ("check_skill_file", "check_folder",
+                     "check_folder_payload"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name)))
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -4044,7 +4276,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="372">372</strong>', self.page)
+        self.assertIn('<strong data-count="394">394</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

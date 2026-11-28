@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-351%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-372%20passing-brightgreen?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20browser-black?style=flat-square)](https://realhassanabbasi.github.io/promptsmith/)
 
 **Turn rough prompts into engineered ones.** Paste in *"help me with python"*, get back a structured prompt with a role, context slots, requirements, output format, and guardrails — scored before and after. Works **offline**, with **zero dependencies**.
@@ -32,7 +32,7 @@ Small vague prompts get small vague answers. PromptSmith applies the checklist e
 - **`check`** — regression guard for your saved library: re-scores every prompt against its recorded best and flags regressions (rubric upgrades can't silently change what your prompts score); `--fail-on-regression` exits 1 for CI, `--tags a,b` scopes the guard to one tag (so CI can guard just the production prompts), `--json` for dashboards
 - **`audit`** — library health check for the mess `check` never sees: the same prompt saved under two names, keepers whose best version is still weak (below `--weak`, default 50 — the rubric's weak/okay line), names with no tags, and prompts never run through `--improve` — each finding comes with its fix (`--fail` exits 1 for CI, `--json` for dashboards). An empty library gets an honest one-liner, a clean library gets a clean bill of health
 - **`doctor`** — folder-integrity check for the `.promptsmith` data files themselves: `history.jsonl` and `library.jsonl` are hand-editable JSONL, so a killed process or a stray edit can leave a half-written line, a record missing its score, or a random file in the folder — the loaders silently skip bad lines, so the damage is invisible until a trend or a version goes missing. `doctor` reports every bad line by number and names stray files; `--fix` drops the bad lines after writing a `.bak` backup of each repaired file (healthy files are never touched, stray files are never deleted — you decide) (`--fail` exits 1 for CI, `--json` for dashboards). No folder yet gets an honest one-liner, a clean folder gets a clean bill of health
-- **`skill-enhance`** — score and rewrite an agent skill file (SKILL.md) part by part, the way `improve` does for prompts: frontmatter (name + description), instructions (clear steps, no vague filler), examples (a real input → output pair), workflow (ordered steps, a decision point, a stuck rule), file references (paths the skill mentions must exist), and constraints (what the skill must NOT do). Each part scores 0–100 with its fix named; the rewrite only makes mechanical, safe fixes — missing sections become clearly-marked TODO placeholders, vague lines that cannot be fixed safely are listed with line numbers instead of hidden. By default it writes `<file>.enhanced.md` and leaves the original untouched; `--in-place` overwrites only after a `.bak` backup; `--dry-run` previews it, `--fail` exits 1 when the BEFORE score is below 70 (for CI), `--json` for dashboards
+- **`skill-enhance`** — score and rewrite an agent skill file (SKILL.md) part by part, the way `improve` does for prompts: frontmatter (name + description), instructions (clear steps, no vague filler), examples (a real input → output pair), workflow (ordered steps, a decision point, a stuck rule), file references (paths the skill mentions must exist), and constraints (what the skill must NOT do). Each part scores 0–100 with its fix named; the rewrite only makes mechanical, safe fixes — missing sections become clearly-marked TODO placeholders, vague lines that cannot be fixed safely are listed with line numbers instead of hidden. By default it writes `<file>.enhanced.md` and leaves the original untouched; `--in-place` overwrites only after a `.bak` backup; `--dry-run` previews it, `--fail` exits 1 when the BEFORE score is below 70 (for CI), `--json` for dashboards. Pass a folder instead of a file and it batches every `<name>/SKILL.md` under it — one table, folder average, weakest/best, skills still below 70 (`--write` saves each enhanced skill, `--in-place` replaces them with `.bak` backups, `--shallow` takes only the folder's own SKILL.md)
 - **`refresh`** — upgrade the whole library at once: re-improves every saved prompt and saves the rebuild as a new version ONLY when it beats the recorded best — a zero or negative margin saves nothing, so the library never fills with rewrites that only look better (`--dry-run` previews the gains, `--tags a,b` scopes it to one tag, `--json` for dashboards). A second refresh right after a successful one reports unchanged: the enhancer is idempotent on its own output, so refresh converges instead of stacking versions
 - **`prune`** — keep the library lean: `prune` keeps only the best N versions of every saved name (`--keep 2` by default, `--keep 1` keeps just the best) and drops score-history records older than 30 days (`--history-days` to change it) — ties go to the latest version, the versions left behind keep their numbers, and a history record with a missing or unparseable timestamp is never deleted (`--dry-run` previews what goes, `--library-only`/`--history-only` scope it, `--json` for scripts). Refresh grows the library; prune is the half that trims it back
 - **`export`** — share your prompt library: `export` prints it as Markdown (one section per prompt, versions with scores and improved text), `--format json` for machine-readable output, `-o FILE` to write to a file, `export NAME` for a single prompt, `--tags a,b` to export only the versions carrying a tag (so a team gets just the coding prompts, not the whole library)
@@ -1028,6 +1028,47 @@ relative to the skill file's own folder; a skill that references another
 folder's paths will see those flagged — fix the path or move the skill,
 the enhancer never guesses.
 
+### Batch: a whole folder of skills at once
+
+Skill collections ship as folders of `<name>/SKILL.md` files — pass the
+folder instead of a file and every skill in it is scored and enhanced in
+one pass. Real output, three skills (one excellent, one weak, one
+stubborn — 20 vague lines the rewriter cannot safely fix plus four
+missing file references):
+
+```
+$ promptsmith skill-enhance skills/
+
+Skill enhance — batch — skills/ (3 skills)
+
+  skill               before  after  gain  changes
+  py-helper/SKILL.md     100    100    +0  0
+  stubborn/SKILL.md        9     68   +59  4
+  weak-one/SKILL.md       15     84   +69  5
+
+Folder average: 41 → 84  (+128 total)
+
+Weakest: stubborn/SKILL.md (68/100)
+Best:    py-helper/SKILL.md (100/100)
+
+Still below 70: stubborn/SKILL.md
+
+Dry run — nothing written. Re-run with --write to save the enhanced skills, or --in-place to replace the originals (a .bak backup is written first).
+```
+
+The batch report is a dry run by default — nothing is written.
+`--write` saves each enhanced skill as `SKILL.enhanced.md` next to its
+original; `--in-place` replaces the originals, one `.bak` backup per
+skill. `--shallow` only takes the folder's own `SKILL.md`, not the ones
+in subfolders, and `--fail` exits 1 when any skill's AFTER score is still
+below 70 — the stubborn one above would fail CI even after enhancement,
+which is the honest result: its vague lines and missing references need
+a human, not a rewriter. With no path at all, `skill-enhance` enhances
+`SKILL.md` in the current folder, or batches the folder when skill
+folders live there instead. `--json` prints the batch as
+machine-readable JSON (per-skill scores, averages, weakest/best, the
+files still below 70) for dashboards.
+
 ## Skill self-check
 
 The tool grades the skill it exports, on the same rubric — dogfooding,
@@ -1232,12 +1273,13 @@ promptsmith/
 │   ├── scorer.py          # 5-check rubric, 0-100
 │   ├── skills.py          # `promptsmith skill` — renders an installable agent skill (rubric + improvement loop); `--check` grades the export on the skill-enhance rubric, `--enhance` rewrites it
 │   ├── skill_enhance.py   # `promptsmith skill-enhance` — score + rewrite a SKILL.md part by part (frontmatter, instructions, examples, workflow, references, constraints); default writes .enhanced.md, --in-place after .bak backup
+│   ├── batch_skill.py     # `promptsmith skill-enhance <folder>` — score + enhance every <name>/SKILL.md under a folder (dry-run report by default, --write / --in-place, --shallow, --fail on any AFTER below 70)
 │   ├── stats.py           # `promptsmith stats` — project totals across history + library
 │   ├── templates.py       # 8 ready-made templates
 │   └── data/
 │       └── training_prompts.json  # labeled set (94 prompts, 8 intents)
 ├── tests/
-│   └── test_promptsmith.py  # 351 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check)
+│   └── test_promptsmith.py  # 372 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch)
 ├── docs/
 │   └── index.html         # live interactive showcase (score/enhance/compare in-browser + full 29-command loop)
 ├── examples/

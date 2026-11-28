@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 
 from . import __version__, enhance
@@ -27,6 +28,7 @@ from .rename import rename_entry
 from .rollback import rollback_entry
 from .search import search_library
 from .scorer import grade, score_prompt
+from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
 from .skill_enhance import enhance_skill_file, skill_enhance_payload
 from .skills import (SKILL_NAME, check_skill, enhance_own_skill, render_skill,
                     skill_check_payload, write_skill)
@@ -929,18 +931,35 @@ def cmd_skill(args):
 
 
 def cmd_skill_enhance(args):
-    """Score a skill file part by part, then rewrite the weak parts."""
-    path = args.file or "SKILL.md"
+    """Score a skill file part by part, then rewrite the weak parts.
+
+    A folder path batches instead: every SKILL.md under it is scored and
+    enhanced in one pass. With no path, SKILL.md in this folder wins; if
+    there is none but skill folders live here, the whole folder batches.
+    """
+    path = args.file
+    if path is None:
+        if os.path.isfile("SKILL.md"):
+            path = "SKILL.md"
+        elif find_skill_files("."):
+            path = "."
+        else:
+            print("No SKILL.md in this folder — pass the file path.",
+                  file=sys.stderr)
+            sys.exit(1)
+    if os.path.isdir(path):
+        _cmd_skill_enhance_batch(args, path)
+        return
+    if args.write or args.shallow:
+        print("Error: --write and --shallow only work on a folder.",
+              file=sys.stderr)
+        sys.exit(1)
     try:
         result = enhance_skill_file(path, output=args.output,
                                     in_place=args.in_place,
                                     dry_run=args.dry_run)
     except (OSError, UnicodeDecodeError) as e:
-        if not args.file:
-            print("No SKILL.md in this folder — pass the file path.",
-                  file=sys.stderr)
-        else:
-            print(f"Error: can't read {path}: {e}", file=sys.stderr)
+        print(f"Error: can't read {path}: {e}", file=sys.stderr)
         sys.exit(1)
     if args.json:
         payload = skill_enhance_payload(result)
@@ -981,6 +1000,68 @@ def cmd_skill_enhance(args):
                 print(f"Written to: {result['written']} "
                       "(original untouched)\n")
     if args.fail and result["before"] < 70:
+        sys.exit(1)
+
+
+def _cmd_skill_enhance_batch(args, folder):
+    """Score + enhance every SKILL.md under a folder, one report.
+
+    Default is a dry-run report: nothing is written. --write writes each
+    enhanced skill as SKILL.enhanced.md next to its original; --in-place
+    overwrites each original after a .bak backup. --fail exits 1 when any
+    skill's AFTER score is still below 70.
+    """
+    if args.output:
+        print("Error: --output only works on a single skill file.",
+              file=sys.stderr)
+        sys.exit(1)
+    summary = enhance_folder(folder, recursive=not args.shallow,
+                             write=args.write, in_place=args.in_place)
+    if not summary["count"]:
+        print(f"No skill files found under {folder} — expected "
+              "<name>/SKILL.md files.")
+        return
+    if args.json:
+        payload = batch_skill_payload(summary)
+        payload["dry_run"] = not (args.write or args.in_place)
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"\n{bold('Skill enhance — batch')} — {folder} "
+              f"({summary['count']} skills)\n")
+        width = max(len(r["relative"]) for r in summary["files"])
+        print(f"  {'skill':<{width}}  before  after  gain  changes")
+        for r in summary["files"]:
+            print(f"  {r['relative']:<{width}}  {r['before']:>6}  "
+                  f"{r['after']:>5}  {r['gain']:>+4}  {len(r['changes'])}")
+        print(f"\n{bold('Folder average:')} "
+              f"{yellow(str(summary['avg_before']))} → "
+              f"{green(str(summary['avg_after']))}  "
+              f"(+{summary['total_gain']} total)\n")
+        if summary["weakest"]:
+            print(f"Weakest: {summary['weakest']['file']} "
+                  f"({summary['weakest']['after']}/100)")
+        if summary["best"]:
+            print(f"Best:    {summary['best']['file']} "
+                  f"({summary['best']['after']}/100)")
+        if summary["below_70"]:
+            print(f"\nStill below 70: "
+                  f"{', '.join(summary['below_70'])}")
+        if summary["skipped"]:
+            print(bold("\nSkipped (unreadable):"))
+            for s in summary["skipped"]:
+                print(f"  • {s['file']}: {s['error']}")
+        print()
+        if args.in_place:
+            print(f"Written in place: {len(summary['written'])} skills "
+                  f"(.bak backup next to each)\n")
+        elif args.write:
+            print(f"Written: {len(summary['written'])} enhanced skills "
+                  f"(originals untouched)\n")
+        else:
+            print("Dry run — nothing written. Re-run with --write to "
+                  "save the enhanced skills, or --in-place to replace "
+                  "the originals (a .bak backup is written first).\n")
+    if args.fail and summary["below_70"]:
         sys.exit(1)
 
 
@@ -1206,21 +1287,30 @@ def build_parser():
     k.set_defaults(func=cmd_skill)
 
     ke = sub.add_parser("skill-enhance", help="Score and rewrite an agent "
-                        "skill file (SKILL.md), part by part")
+                        "skill file (SKILL.md), part by part — or a whole "
+                        "folder of skills at once")
     ke.add_argument("file", nargs="?", default=None,
                     help="Skill file to enhance (default: SKILL.md in "
-                         "this folder)")
+                         "this folder), or a folder of <name>/SKILL.md "
+                         "skills to enhance in one batch")
     ke.add_argument("--dry-run", action="store_true",
                     help="Show the score and planned changes, write nothing")
     ke.add_argument("--output", metavar="FILE",
                     help="Write the enhanced skill to FILE instead of "
-                         "<file>.enhanced.md")
+                         "<file>.enhanced.md (single file only)")
     ke.add_argument("--in-place", action="store_true",
                     help="Overwrite the original (a .bak backup is "
                          "written first)")
+    ke.add_argument("--write", action="store_true",
+                    help="Folder mode: write each enhanced skill as "
+                         "SKILL.enhanced.md next to its original")
+    ke.add_argument("--shallow", action="store_true",
+                    help="Folder mode: only the folder's own SKILL.md, "
+                         "not the ones in subfolders")
     ke.add_argument("--fail", action="store_true",
                     help="Exit 1 if the BEFORE score is below 70 "
-                         "(useful in CI)")
+                         "(useful in CI) — in folder mode, if any skill's "
+                         "AFTER score is below 70")
     ke.add_argument("--json", action="store_true",
                     help="Print the result as machine-readable JSON")
     ke.set_defaults(func=cmd_skill_enhance)

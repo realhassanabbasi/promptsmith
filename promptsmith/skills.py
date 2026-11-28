@@ -150,7 +150,10 @@ def _workflow_section():
         "skill on the same 6-part rubric `skill-enhance` uses (frontmatter, "
         "instructions, examples, workflow, references, constraints) and "
         "names every weak part — if this skill ever scores below 70, fix "
-        "the finding before installing it. `--fail` exits 1 in CI when the "
+        "the finding before installing it. Pass a folder to `skill --check` "
+        "and it grades every skill under it the same way — one table, "
+        "folder average, weakest and best — so a whole skills collection "
+        "is checked before it ships. `--fail` exits 1 in CI when the "
         "score is below 70, and `--enhance` prints or installs the "
         "improved version.\n"
     )

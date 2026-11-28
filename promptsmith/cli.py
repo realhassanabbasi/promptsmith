@@ -29,6 +29,7 @@ from .rollback import rollback_entry
 from .search import search_library
 from .scorer import grade, score_prompt
 from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
+from .skill_check import check_folder, check_folder_payload, check_skill_file
 from .skill_enhance import enhance_skill_file, skill_enhance_payload
 from .skills import (SKILL_NAME, check_skill, enhance_own_skill, render_skill,
                     skill_check_payload, write_skill)
@@ -878,6 +879,19 @@ def cmd_templates(args):
 
 
 def cmd_skill(args):
+    if args.path is not None:
+        if not args.check:
+            print("Error: a path only works with --check — pass "
+                  "`skill --check <path>` to grade a skill file or "
+                  "a folder of skills.", file=sys.stderr)
+            sys.exit(1)
+        if args.enhance or args.out:
+            print("Error: --enhance and --out only work on the exported "
+                  "skill — use `skill-enhance` to rewrite a file or "
+                  "folder.", file=sys.stderr)
+            sys.exit(1)
+        _cmd_skill_check_path(args, args.path)
+        return
     checked = enhanced = None
     if args.check or args.enhance:
         checked = check_skill()
@@ -928,6 +942,83 @@ def cmd_skill(args):
         print(enhanced["enhanced"])
     elif not args.check:
         print(render_skill())
+
+
+def _cmd_skill_check_path(args, path):
+    """Grade a skill file or a folder of skills, read-only.
+
+    A folder is graded skill by skill on the same 6-part rubric
+    `skill-enhance` uses; a single file gets its part scores. Nothing is
+    written — run `skill-enhance` on what this finds. --fail exits 1 when
+    any checked skill is below 70, so CI can gate a whole collection.
+    """
+    if not os.path.exists(path):
+        print(f"Error: no such file or folder: {path}", file=sys.stderr)
+        sys.exit(1)
+    if os.path.isdir(path):
+        summary = check_folder(path, recursive=not args.shallow)
+        if not summary["count"]:
+            print(f"No skill files found under {path} — expected "
+                  "<name>/SKILL.md files.")
+            return
+        if args.json:
+            print(json.dumps(check_folder_payload(summary), indent=2))
+        else:
+            print(f"\n{bold('Skill check')} — {path} "
+                  f"({summary['count']} skills)\n")
+            width = max(len(r["file"]) for r in summary["files"])
+            print(f"  {'skill':<{width}}  score  grade     weakest")
+            for r in summary["files"]:
+                weakest = r["weakest"] if r["score"] < 100 else "—"
+                print(f"  {r['file']:<{width}}  {r['score']:>5}  "
+                      f"{r['grade']:<9} {weakest}")
+            print(f"\n{bold('Folder average:')} {summary['average']}  "
+                  f"(good line: 70)\n")
+            if summary["weakest"]:
+                print(f"Weakest: {summary['weakest']['file']} "
+                      f"({summary['weakest']['score']}/100)")
+            if summary["best"]:
+                print(f"Best:    {summary['best']['file']} "
+                      f"({summary['best']['score']}/100)")
+            if summary["below_70"]:
+                print(f"\nBelow 70: {', '.join(summary['below_70'])}")
+            if summary["skipped"]:
+                print(bold("\nSkipped (unreadable):"))
+                for s in summary["skipped"]:
+                    print(f"  • {s['file']}: {s['error']}")
+            print()
+        if args.fail and summary["below_70"]:
+            sys.exit(1)
+        return
+    if args.shallow:
+        print("Error: --shallow only works on a folder.", file=sys.stderr)
+        sys.exit(1)
+    try:
+        result = check_skill_file(path)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"Error: can't read {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"\n{bold('Skill check')} — {path}\n")
+        for part in ("frontmatter", "instructions", "examples",
+                     "workflow", "references", "constraints"):
+            value = result["parts"][part]
+            bar = "█" * (value // 10) + "░" * (10 - value // 10)
+            print(f"  {part:12} {bar} {value:>3}/100")
+        print(f"\n{bold('Skill score:')} "
+              f"{green(str(result['score']))}  "
+              f"({result['grade']})\n")
+        if result["score"] < 100:
+            print(bold("Findings — fix by hand:"))
+            for finding in result["findings"]:
+                print(f"  • {finding}")
+            print()
+        else:
+            print("No findings — the skill passes every part.\n")
+    if args.fail and result["score"] < 70:
+        sys.exit(1)
 
 
 def cmd_skill_enhance(args):
@@ -1270,17 +1361,26 @@ def build_parser():
     i.set_defaults(func=cmd_interactive)
 
     k = sub.add_parser("skill", help="Generate an installable agent skill (SKILL.md)")
+    k.add_argument("path", nargs="?", default=None,
+                   help="With --check: a skill file or a folder of "
+                        "<name>/SKILL.md skills to grade (default: the "
+                        "skill this tool exports)")
     k.add_argument("--out", metavar="DIR",
                    help="Write DIR/promptsmith/SKILL.md instead of printing")
     k.add_argument("--check", action="store_true",
                    help="Score the exported skill on the skill-enhance "
-                        "rubric instead of printing it")
+                        "rubric instead of printing it — or pass a path "
+                        "to grade a skill file or a whole folder")
     k.add_argument("--enhance", action="store_true",
                    help="Print (or, with --out, install) the skill-enhance "
                         "rewrite of the exported skill")
+    k.add_argument("--shallow", action="store_true",
+                   help="With --check on a folder: only the folder's own "
+                        "SKILL.md, not the ones in subfolders")
     k.add_argument("--fail", action="store_true",
                    help="With --check: exit 1 if the exported skill scores "
-                        "below 70 (useful in CI)")
+                        "below 70 (useful in CI) — on a folder, if any "
+                        "skill is below 70")
     k.add_argument("--json", action="store_true",
                    help="With --check: print the score report as "
                         "machine-readable JSON")

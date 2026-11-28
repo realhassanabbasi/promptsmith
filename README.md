@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-372%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-394%20passing-brightgreen?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20browser-black?style=flat-square)](https://realhassanabbasi.github.io/promptsmith/)
 
 **Turn rough prompts into engineered ones.** Paste in *"help me with python"*, get back a structured prompt with a role, context slots, requirements, output format, and guardrails — scored before and after. Works **offline**, with **zero dependencies**.
@@ -44,7 +44,7 @@ Small vague prompts get small vague answers. PromptSmith applies the checklist e
 - **`tokens`** — estimate token count and context-window share for any prompt: `tokens "prompt"` prints ~tokens, words, chars, and % of the model's window used (`--model` to pick the model, `--json` for scripts)
 - **`templates`** — 8 fill-in-the-blank templates (debug code, explain concepts, learn vocabulary, study plans…)
 - **`interactive`** — guided Q&A that builds your prompt with you
-- **`skill`** — generate an installable agent skill (SKILL.md) from the real scoring rubric AND the full score→improve→compare/diff→version loop, so coding agents apply the same workflow themselves. `skill --check` grades that exported skill on the same 6-part rubric `skill-enhance` uses — it scores 100/100, every part full marks — and `skill --enhance` prints or installs the skill-enhancer's rewrite of it (`--fail` exits 1 in CI when the score is below 70, `--json` for dashboards)
+- **`skill`** — generate an installable agent skill (SKILL.md) from the real scoring rubric AND the full score→improve→compare/diff→version loop, so coding agents apply the same workflow themselves. `skill --check` grades that exported skill on the same 6-part rubric `skill-enhance` uses — it scores 100/100, every part full marks — and `skill --enhance` prints or installs the skill-enhancer's rewrite of it (`--fail` exits 1 in CI when the score is below 70, `--json` for dashboards). Pass a folder to `skill --check` and it grades every skill in the folder the same way — one table, folder average, weakest/best — read-only, nothing is rewritten (`--shallow` takes only the folder's own SKILL.md, `--fail` exits 1 when any skill is below 70)
 - **From-scratch ML** — intent classifier (Multinomial Naive Bayes) trained on 94 labeled prompts across 8 intents, pure stdlib; shaky guesses fall back to a generic role instead of a confident wrong one
 - **Zero dependencies** — only the Python standard library; runs anywhere, even offline
 
@@ -1104,6 +1104,40 @@ marks comes back unchanged, gain 0. `--fail` exits 1 when the score is
 below 70, so CI can block a regressed skill the same way `audit --fail`
 blocks a messy library, and `--json` prints the report for dashboards.
 
+### Check a whole folder at once
+
+`skill-enhance` rewrites; `skill --check` only grades — pass it a folder
+and it scores every skill in it on the same 6-part rubric, read-only,
+nothing written. That is the CI gate for a skills collection: the folder
+ships only when every skill clears 70. Real output, the same three skills
+as the batch section above (one excellent, one weak, one stubborn):
+
+```
+$ promptsmith skill --check skills/
+
+Skill check — skills/ (3 skills)
+
+  skill               score  grade     weakest
+  py-helper/SKILL.md    100  excellent —
+  stubborn/SKILL.md       9  weak      frontmatter
+  weak-one/SKILL.md      15  weak      frontmatter
+
+Folder average: 41  (good line: 70)
+
+Weakest: stubborn/SKILL.md (9/100)
+Best:    py-helper/SKILL.md (100/100)
+
+Below 70: stubborn/SKILL.md, weak-one/SKILL.md
+```
+
+A single file gets its part scores instead of the table — the same bars
+`skill --check` prints for the exported skill, with the findings that
+name the fix. `--shallow` only takes the folder's own `SKILL.md`,
+`--fail` exits 1 when any checked skill is below 70 (the two weak ones
+above would fail CI before any rewrite is attempted), and `--json`
+prints the whole report — per-skill scores, part breakdowns, findings,
+weakest part — for dashboards.
+
 ## Agent skill export
 
 Coding agents (Claude Code, Codex, Cursor) can use PromptSmith's rubric
@@ -1274,12 +1308,13 @@ promptsmith/
 │   ├── skills.py          # `promptsmith skill` — renders an installable agent skill (rubric + improvement loop); `--check` grades the export on the skill-enhance rubric, `--enhance` rewrites it
 │   ├── skill_enhance.py   # `promptsmith skill-enhance` — score + rewrite a SKILL.md part by part (frontmatter, instructions, examples, workflow, references, constraints); default writes .enhanced.md, --in-place after .bak backup
 │   ├── batch_skill.py     # `promptsmith skill-enhance <folder>` — score + enhance every <name>/SKILL.md under a folder (dry-run report by default, --write / --in-place, --shallow, --fail on any AFTER below 70)
+│   ├── skill_check.py     # `promptsmith skill --check <path>` — grade one SKILL.md or a whole folder on the 6-part rubric, read-only (--shallow, --fail on any below 70)
 │   ├── stats.py           # `promptsmith stats` — project totals across history + library
 │   ├── templates.py       # 8 ready-made templates
 │   └── data/
 │       └── training_prompts.json  # labeled set (94 prompts, 8 intents)
 ├── tests/
-│   └── test_promptsmith.py  # 372 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch)
+│   └── test_promptsmith.py  # 394 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check)
 ├── docs/
 │   └── index.html         # live interactive showcase (score/enhance/compare in-browser + full 29-command loop)
 ├── examples/

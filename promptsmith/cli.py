@@ -29,7 +29,10 @@ from .rollback import rollback_entry
 from .search import search_library
 from .scorer import grade, score_prompt
 from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
-from .skill_check import check_folder, check_folder_payload, check_skill_file
+from .skill_check import check_folder, check_skill_file
+from .skill_gate import (DEFAULT_MIN_SCORE, gate_payload, gate_summary,
+                         load_gate_config, render_precommit_hook,
+                         render_workflow)
 from .skill_enhance import enhance_skill_file, skill_enhance_payload
 from .skills import (SKILL_NAME, check_skill, enhance_own_skill, render_skill,
                     skill_check_payload, write_skill)
@@ -878,7 +881,46 @@ def cmd_templates(args):
         print()
 
 
+def _resolve_min_score(args, config):
+    """The pass line: CLI --min-score wins, then the gate config, then 70."""
+    if args.min_score is not None:
+        if not 0 <= args.min_score <= 100:
+            print("Error: --min-score must be 0-100.", file=sys.stderr)
+            sys.exit(1)
+        return args.min_score
+    if config is not None:
+        return config["min_score"]
+    return DEFAULT_MIN_SCORE
+
+
 def cmd_skill(args):
+    config = None
+    if args.config is not None:
+        if not args.check and not args.gate:
+            print("Error: --config only works with --check or --gate.",
+                  file=sys.stderr)
+            sys.exit(1)
+        try:
+            config = load_gate_config(args.config)
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+    if args.min_score is not None and not args.check and not args.gate:
+        print("Error: --min-score only works with --check or --gate.",
+              file=sys.stderr)
+        sys.exit(1)
+    min_score = _resolve_min_score(args, config)
+    if args.gate:
+        if (args.path is not None or args.check or args.enhance
+                or args.out):
+            print("Error: --gate prints the CI workflow and pre-commit "
+                  "hook — it doesn't combine with --check, --enhance, "
+                  "--out or a path.", file=sys.stderr)
+            sys.exit(1)
+        paths = config["paths"] if config is not None else []
+        print(render_workflow(min_score, paths))
+        print(render_precommit_hook(min_score, paths))
+        return
     if args.path is not None:
         if not args.check:
             print("Error: a path only works with --check — pass "
@@ -890,7 +932,10 @@ def cmd_skill(args):
                   "skill — use `skill-enhance` to rewrite a file or "
                   "folder.", file=sys.stderr)
             sys.exit(1)
-        _cmd_skill_check_path(args, args.path)
+        _cmd_skill_check_path(args, args.path, min_score)
+        return
+    if config is not None and config["paths"]:
+        _cmd_skill_check_config(args, config, min_score)
         return
     checked = enhanced = None
     if args.check or args.enhance:
@@ -930,7 +975,7 @@ def cmd_skill(args):
                     for change in enhanced["changes"]:
                         print(f"  • {change}")
                     print()
-        if args.fail and checked["score"] < 70:
+        if args.fail and checked["score"] < min_score:
             sys.exit(1)
     if args.out:
         path = write_skill(args.out, text=(enhanced["enhanced"]
@@ -944,13 +989,61 @@ def cmd_skill(args):
         print(render_skill())
 
 
-def _cmd_skill_check_path(args, path):
+def _print_folder_check(path, summary, gate):
+    """The grade table for one folder, shared by --check and --config."""
+    print(f"\n{bold('Skill check')} — {path} "
+          f"({summary['count']} skills)\n")
+    width = max(len(r["file"]) for r in summary["files"])
+    print(f"  {'skill':<{width}}  score  grade     weakest")
+    for r in summary["files"]:
+        weakest = r["weakest"] if r["score"] < 100 else "—"
+        print(f"  {r['file']:<{width}}  {r['score']:>5}  "
+              f"{r['grade']:<9} {weakest}")
+    print(f"\n{bold('Folder average:')} {summary['average']}  "
+          f"(good line: {gate['min_score']})\n")
+    if summary["weakest"]:
+        print(f"Weakest: {summary['weakest']['file']} "
+              f"({summary['weakest']['score']}/100)")
+    if summary["best"]:
+        print(f"Best:    {summary['best']['file']} "
+              f"({summary['best']['score']}/100)")
+    if gate["below"]:
+        print(f"\nBelow {gate['min_score']}: {', '.join(gate['below'])}")
+    if summary["skipped"]:
+        print(bold("\nSkipped (unreadable):"))
+        for s in summary["skipped"]:
+            print(f"  • {s['file']}: {s['error']}")
+    print()
+
+
+def _print_file_check(path, result):
+    """The part bars for one skill file, shared by --check and --config."""
+    print(f"\n{bold('Skill check')} — {path}\n")
+    for part in ("frontmatter", "instructions", "examples",
+                 "workflow", "references", "constraints"):
+        value = result["parts"][part]
+        bar = "█" * (value // 10) + "░" * (10 - value // 10)
+        print(f"  {part:12} {bar} {value:>3}/100")
+    print(f"\n{bold('Skill score:')} "
+          f"{green(str(result['score']))}  "
+          f"({result['grade']})\n")
+    if result["score"] < 100:
+        print(bold("Findings — fix by hand:"))
+        for finding in result["findings"]:
+            print(f"  • {finding}")
+        print()
+    else:
+        print("No findings — the skill passes every part.\n")
+
+
+def _cmd_skill_check_path(args, path, min_score):
     """Grade a skill file or a folder of skills, read-only.
 
     A folder is graded skill by skill on the same 6-part rubric
     `skill-enhance` uses; a single file gets its part scores. Nothing is
     written — run `skill-enhance` on what this finds. --fail exits 1 when
-    any checked skill is below 70, so CI can gate a whole collection.
+    any checked skill is below the pass line (70 by default, --min-score
+    or --config to move it), so CI can gate a whole collection.
     """
     if not os.path.exists(path):
         print(f"Error: no such file or folder: {path}", file=sys.stderr)
@@ -961,33 +1054,12 @@ def _cmd_skill_check_path(args, path):
             print(f"No skill files found under {path} — expected "
                   "<name>/SKILL.md files.")
             return
+        gate = gate_summary(summary, min_score)
         if args.json:
-            print(json.dumps(check_folder_payload(summary), indent=2))
+            print(json.dumps(gate_payload(summary, min_score), indent=2))
         else:
-            print(f"\n{bold('Skill check')} — {path} "
-                  f"({summary['count']} skills)\n")
-            width = max(len(r["file"]) for r in summary["files"])
-            print(f"  {'skill':<{width}}  score  grade     weakest")
-            for r in summary["files"]:
-                weakest = r["weakest"] if r["score"] < 100 else "—"
-                print(f"  {r['file']:<{width}}  {r['score']:>5}  "
-                      f"{r['grade']:<9} {weakest}")
-            print(f"\n{bold('Folder average:')} {summary['average']}  "
-                  f"(good line: 70)\n")
-            if summary["weakest"]:
-                print(f"Weakest: {summary['weakest']['file']} "
-                      f"({summary['weakest']['score']}/100)")
-            if summary["best"]:
-                print(f"Best:    {summary['best']['file']} "
-                      f"({summary['best']['score']}/100)")
-            if summary["below_70"]:
-                print(f"\nBelow 70: {', '.join(summary['below_70'])}")
-            if summary["skipped"]:
-                print(bold("\nSkipped (unreadable):"))
-                for s in summary["skipped"]:
-                    print(f"  • {s['file']}: {s['error']}")
-            print()
-        if args.fail and summary["below_70"]:
+            _print_folder_check(path, summary, gate)
+        if args.fail and gate["below"]:
             sys.exit(1)
         return
     if args.shallow:
@@ -999,25 +1071,70 @@ def _cmd_skill_check_path(args, path):
         print(f"Error: can't read {path}: {e}", file=sys.stderr)
         sys.exit(1)
     if args.json:
-        print(json.dumps(result, indent=2))
+        print(json.dumps({**result, "min_score": min_score,
+                          "passed": result["score"] >= min_score},
+                         indent=2))
     else:
-        print(f"\n{bold('Skill check')} — {path}\n")
-        for part in ("frontmatter", "instructions", "examples",
-                     "workflow", "references", "constraints"):
-            value = result["parts"][part]
-            bar = "█" * (value // 10) + "░" * (10 - value // 10)
-            print(f"  {part:12} {bar} {value:>3}/100")
-        print(f"\n{bold('Skill score:')} "
-              f"{green(str(result['score']))}  "
-              f"({result['grade']})\n")
-        if result["score"] < 100:
-            print(bold("Findings — fix by hand:"))
-            for finding in result["findings"]:
-                print(f"  • {finding}")
-            print()
+        _print_file_check(path, result)
+    if args.fail and result["score"] < min_score:
+        sys.exit(1)
+
+
+def _cmd_skill_check_config(args, config, min_score):
+    """Grade every path a gate config lists, in the order it lists them.
+
+    Missing paths are reported and skipped, never a crash — a config
+    that names a folder that moved should still grade the paths that
+    exist. --fail exits 1 when any checked skill is below the line.
+    """
+    shallow = args.shallow or config["shallow"]
+    all_below = []
+    payloads = []
+    any_checked = False
+    for path in config["paths"]:
+        if not os.path.exists(path):
+            print(f"Warning: gate config lists {path}, but it doesn't "
+                  "exist — skipped.", file=sys.stderr)
+            continue
+        if os.path.isdir(path):
+            summary = check_folder(path, recursive=not shallow)
+            if not summary["count"]:
+                print(f"No skill files found under {path} — expected "
+                      "<name>/SKILL.md files.")
+                continue
+            any_checked = True
+            gate = gate_summary(summary, min_score)
+            all_below.extend(gate["below"])
+            payloads.append(gate_payload(summary, min_score))
+            if not args.json:
+                _print_folder_check(path, summary, gate)
         else:
-            print("No findings — the skill passes every part.\n")
-    if args.fail and result["score"] < 70:
+            if shallow:
+                print("Error: --shallow only works on a folder.",
+                      file=sys.stderr)
+                sys.exit(1)
+            try:
+                result = check_skill_file(path)
+            except (OSError, UnicodeDecodeError) as e:
+                print(f"Error: can't read {path}: {e}", file=sys.stderr)
+                sys.exit(1)
+            any_checked = True
+            if result["score"] < min_score:
+                all_below.append(result["file"])
+            payloads.append({**result, "min_score": min_score,
+                             "passed": result["score"] >= min_score})
+            if not args.json:
+                _print_file_check(path, result)
+    if args.json:
+        print(json.dumps({"min_score": min_score,
+                          "passed": not all_below,
+                          "below": all_below,
+                          "checks": payloads}, indent=2))
+    elif any_checked:
+        print(f"{bold('Gate verdict:')} "
+              f"{'PASS' if not all_below else 'FAIL'}  "
+              f"(every skill at or above {min_score})\n")
+    if args.fail and all_below:
         sys.exit(1)
 
 
@@ -1379,11 +1496,21 @@ def build_parser():
                         "SKILL.md, not the ones in subfolders")
     k.add_argument("--fail", action="store_true",
                    help="With --check: exit 1 if the exported skill scores "
-                        "below 70 (useful in CI) — on a folder, if any "
-                        "skill is below 70")
+                        "below the pass line (70 by default, --min-score "
+                        "or --config to change it) — on a folder, if any "
+                        "skill is below it")
     k.add_argument("--json", action="store_true",
                    help="With --check: print the score report as "
                         "machine-readable JSON")
+    k.add_argument("--min-score", type=int, default=None, metavar="N",
+                   help="With --check or --gate: the score every skill "
+                        "must reach (0-100, default 70)")
+    k.add_argument("--config", metavar="FILE",
+                   help="With --check or --gate: read the pass line and "
+                        "the folders to check from a gate config JSON file")
+    k.add_argument("--gate", action="store_true",
+                   help="Print the GitHub Actions workflow and pre-commit "
+                        "hook that gate your skills at the pass line")
     k.set_defaults(func=cmd_skill)
 
     ke = sub.add_parser("skill-enhance", help="Score and rewrite an agent "

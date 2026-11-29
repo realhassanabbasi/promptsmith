@@ -309,7 +309,7 @@ class TestSkill(unittest.TestCase):
 
     def test_version_is_1_37_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.37.0")
+        self.assertEqual(promptsmith.__version__, "1.38.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4254,6 +4254,306 @@ class TestSkillCheck(unittest.TestCase):
             self.assertTrue(callable(getattr(promptsmith, name)))
 
 
+class TestSkillGate(unittest.TestCase):
+    """v1.38.0: `skill --check` as a pinned CI gate — a pass line in a
+    config file, and `skill --gate` prints the workflow + hook that
+    enforce it."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _make_folder(self):
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("skills/weak-one/SKILL.md",
+                    TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        return "skills"
+
+    # --- config loading ---
+
+    def test_config_defaults_empty_object(self):
+        self._tmp_cwd()
+        self._write("gate.json", "{}")
+        from promptsmith.skill_gate import load_gate_config
+        config = load_gate_config("gate.json")
+        self.assertEqual(config, {"min_score": 70, "paths": [],
+                                  "shallow": False})
+
+    def test_config_partial_keeps_defaults(self):
+        self._tmp_cwd()
+        self._write("gate.json", '{"min_score": 80}')
+        from promptsmith.skill_gate import load_gate_config
+        config = load_gate_config("gate.json")
+        self.assertEqual(config["min_score"], 80)
+        self.assertEqual(config["paths"], [])
+        self.assertFalse(config["shallow"])
+
+    def test_config_full(self):
+        self._tmp_cwd()
+        self._write("gate.json",
+                    '{"min_score": 90, "paths": ["skills/", "more/"], '
+                    '"shallow": true}')
+        from promptsmith.skill_gate import load_gate_config
+        config = load_gate_config("gate.json")
+        self.assertEqual(config["min_score"], 90)
+        self.assertEqual(config["paths"], ["skills/", "more/"])
+        self.assertTrue(config["shallow"])
+
+    def test_config_missing_file_raises(self):
+        self._tmp_cwd()
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("no-such.json")
+
+    def test_config_bad_json_raises(self):
+        self._tmp_cwd()
+        self._write("gate.json", "{not json")
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("gate.json")
+
+    def test_config_not_an_object_raises(self):
+        self._tmp_cwd()
+        self._write("gate.json", '["skills/"]')
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("gate.json")
+
+    def test_config_unknown_key_raises(self):
+        self._tmp_cwd()
+        self._write("gate.json", '{"min_score": 80, "bogus": 1}')
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("gate.json")
+
+    def test_config_min_score_out_of_range_raises(self):
+        self._tmp_cwd()
+        from promptsmith.skill_gate import load_gate_config
+        for bad in ("101", "-1"):
+            self._write("gate.json", '{"min_score": %s}' % bad)
+            with self.assertRaises(ValueError):
+                load_gate_config("gate.json")
+
+    def test_config_min_score_wrong_type_raises(self):
+        self._tmp_cwd()
+        self._write("gate.json", '{"min_score": "80"}')
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("gate.json")
+
+    def test_config_paths_wrong_type_raises(self):
+        self._tmp_cwd()
+        self._write("gate.json", '{"paths": "skills/"}')
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("gate.json")
+
+    def test_config_shallow_wrong_type_raises(self):
+        self._tmp_cwd()
+        self._write("gate.json", '{"shallow": "yes"}')
+        from promptsmith.skill_gate import load_gate_config
+        with self.assertRaises(ValueError):
+            load_gate_config("gate.json")
+
+    # --- gate verdict ---
+
+    def test_gate_summary_uses_custom_line(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        from promptsmith.skill_check import check_folder
+        from promptsmith.skill_gate import gate_summary
+        summary = check_folder(folder)
+        gate = gate_summary(summary, 20)
+        self.assertEqual(gate["min_score"], 20)
+        self.assertEqual(sorted(gate["below"]),
+                         ["stubborn/SKILL.md", "weak-one/SKILL.md"])
+        self.assertFalse(gate["passed"])
+        self.assertEqual(gate_summary(summary, 5)["below"], [])
+        self.assertTrue(gate_summary(summary, 5)["passed"])
+
+    def test_gate_summary_passes_when_all_above_line(self):
+        self._tmp_cwd()
+        self._write("skills/good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        from promptsmith.skill_check import check_folder
+        from promptsmith.skill_gate import gate_summary
+        gate = gate_summary(check_folder("skills"), 70)
+        self.assertTrue(gate["passed"])
+        self.assertEqual(gate["below"], [])
+
+    def test_gate_summary_empty_folder_passes(self):
+        self._tmp_cwd()
+        os.makedirs("empty", exist_ok=True)
+        from promptsmith.skill_check import check_folder
+        from promptsmith.skill_gate import gate_summary
+        gate = gate_summary(check_folder("empty"), 70)
+        self.assertTrue(gate["passed"])
+        self.assertEqual(gate["count"], 0)
+
+    # --- rendered automation ---
+
+    def test_workflow_names_paths_and_line(self):
+        from promptsmith.skill_gate import render_workflow
+        text = render_workflow(80, ["skills/", "more/"])
+        self.assertIn("name: skill-gate", text)
+        self.assertIn("promptsmith skill --check skills/ --fail "
+                      "--min-score 80", text)
+        self.assertIn("promptsmith skill --check more/ --fail "
+                      "--min-score 80", text)
+        self.assertIn("pip install .", text)
+
+    def test_workflow_defaults_to_skills_folder(self):
+        from promptsmith.skill_gate import render_workflow
+        self.assertIn("promptsmith skill --check skills/ --fail "
+                      "--min-score 70", render_workflow(70, []))
+
+    def test_precommit_hook_runs_only_on_staged_skills(self):
+        from promptsmith.skill_gate import render_precommit_hook
+        text = render_precommit_hook(85, ["skills/"])
+        self.assertTrue(text.startswith("#!/bin/sh"))
+        self.assertIn("SKILL.md$", text)
+        self.assertIn("promptsmith skill --check skills/ --fail "
+                      "--min-score 85", text)
+        self.assertIn("|| exit 1", text)
+
+    # --- CLI ---
+
+    def test_cli_min_score_moves_fail_line(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        # stubborn scores 9, weak-one 15: both clear a line of 5, neither
+        # clears a line of 20 — the line, not the code, decides the gate
+        out = self._run(["skill", "--check", folder, "--fail",
+                         "--min-score", "5"])
+        self.assertIn("good line: 5", out)
+        out = self._run(["skill", "--check", folder, "--min-score", "20"])
+        self.assertIn("Below 20: stubborn/SKILL.md, weak-one/SKILL.md",
+                      out)
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--fail",
+                       "--min-score", "20"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_min_score_out_of_range_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--min-score", "101"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_min_score_without_check_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--min-score", "80"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_config_grades_listed_folders(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("gate.json",
+                    json.dumps({"min_score": 90, "paths": [folder]}))
+        out = self._run(["skill", "--check", "--config", "gate.json"])
+        self.assertIn("good line: 90", out)
+        self.assertIn("Below 90:", out)
+        self.assertIn("Gate verdict: FAIL", out)
+
+    def test_cli_config_json_schema(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("gate.json",
+                    json.dumps({"min_score": 90, "paths": [folder]}))
+        out = self._run(["skill", "--check", "--config", "gate.json",
+                         "--json"])
+        data = json.loads(out)
+        self.assertEqual(data["min_score"], 90)
+        self.assertFalse(data["passed"])
+        self.assertEqual(sorted(data["below"]),
+                         ["stubborn/SKILL.md", "weak-one/SKILL.md"])
+        self.assertEqual(len(data["checks"]), 1)
+        self.assertIn("gate", data["checks"][0])
+
+    def test_cli_config_missing_path_is_skipped_not_crash(self):
+        self._tmp_cwd()
+        self._write("skills/good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        self._write("gate.json",
+                    json.dumps({"paths": ["gone/", "skills/"]}))
+        out = self._run(["skill", "--check", "--config", "gate.json"])
+        self.assertIn("Gate verdict: PASS", out)
+
+    def test_cli_config_bad_json_exits_1(self):
+        self._tmp_cwd()
+        self._write("gate.json", "{not json")
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "--config", "gate.json"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_config_cli_min_score_wins(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("gate.json",
+                    json.dumps({"min_score": 90, "paths": [folder]}))
+        # stubborn scores 9, weak-one 15: both fail the config's 90,
+        # both clear a CLI line of 5 — the CLI line wins
+        out = self._run(["skill", "--check", "--config", "gate.json",
+                         "--fail", "--min-score", "5"])
+        self.assertIn("good line: 5", out)
+
+    def test_cli_gate_prints_workflow_and_hook(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate"])
+        self.assertIn("name: skill-gate", out)
+        self.assertIn("promptsmith skill --check skills/ --fail "
+                      "--min-score 70", out)
+        self.assertIn("#!/bin/sh", out)
+        self.assertIn("SKILL.md$", out)
+
+    def test_cli_gate_with_check_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--check"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_gate_uses_config_line_and_paths(self):
+        self._tmp_cwd()
+        self._write("gate.json",
+                    json.dumps({"min_score": 85,
+                                "paths": ["team-skills/"]}))
+        out = self._run(["skill", "--gate", "--config", "gate.json"])
+        self.assertIn("promptsmith skill --check team-skills/ --fail "
+                      "--min-score 85", out)
+
+    def test_gate_exports(self):
+        import promptsmith
+        for name in ("DEFAULT_MIN_SCORE", "gate_summary", "gate_payload",
+                     "load_gate_config", "render_workflow",
+                     "render_precommit_hook"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name))
+                            or isinstance(getattr(promptsmith, name), int))
+
+    def test_exported_skill_documents_gate(self):
+        from promptsmith.skills import render_skill
+        self.assertIn("skill --gate", render_skill())
+        self.assertIn("gate config", render_skill())
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -4276,7 +4576,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="394">394</strong>', self.page)
+        self.assertIn('<strong data-count="424">424</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

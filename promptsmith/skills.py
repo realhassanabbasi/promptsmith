@@ -125,6 +125,7 @@ def _workflow_section():
         "untouched, "
         "`--in-place` overwrites only after a `.bak` backup; a weak skill "
         "that cannot prove a gain stays as it is) → "
+        "`skill --check` with a folder grades the whole collection the same way, read-only, before it ships; a gate config pins the pass line and the folders to check, and `skill --gate` prints the workflow and pre-commit hook that enforce it in CI) → "
         "`refresh` (re-run the enhancer over every saved prompt — a rebuild "
         "that beats the recorded best is saved as a new version, "
         "`--dry-run` previews it; the library upgrades itself instead of "
@@ -155,7 +156,11 @@ def _workflow_section():
         "folder average, weakest and best — so a whole skills collection "
         "is checked before it ships. `--fail` exits 1 in CI when the "
         "score is below 70, and `--enhance` prints or installs the "
-        "improved version.\n"
+        "improved version. Pin the pass line in a gate config and let CI "
+        "enforce it: `skill --check` takes a minimum score and a list of "
+        "folders from a config file, and `skill --gate` prints the "
+        "ready-to-paste workflow and pre-commit hook that run the check "
+        "on every push.\n"
     )
 
 

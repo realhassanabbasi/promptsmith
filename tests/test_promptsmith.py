@@ -307,9 +307,9 @@ class TestSkill(unittest.TestCase):
         md = render_skill()
         self.assertIn("improvement loop", md.split("---")[1])
 
-    def test_version_is_1_37_0(self):
+    def test_version_is_1_39_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.38.0")
+        self.assertEqual(promptsmith.__version__, "1.40.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4554,6 +4554,498 @@ class TestSkillGate(unittest.TestCase):
         self.assertIn("gate config", render_skill())
 
 
+class TestAnnotations(unittest.TestCase):
+    """v1.39.0: `skill --check` findings as GitHub annotations — one
+    ::warning/::error line per finding, so a weak part shows inline on
+    the pull request, on the skill file it belongs to."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _make_folder(self):
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("skills/weak-one/SKILL.md",
+                    TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        return "skills"
+
+    # --- escaping ---
+
+    def test_escape_data(self):
+        from promptsmith.annotations import escape_data
+        self.assertEqual(escape_data("a%b\nc\rd"), "a%25b%0Ac%0Dd")
+        self.assertEqual(escape_data("plain: with, commas"), "plain: with, commas")
+
+    def test_escape_property(self):
+        from promptsmith.annotations import escape_property
+        self.assertEqual(escape_property("a%b:c,d\n"),
+                         "a%25b%3Ac%2Cd%0A")
+
+    # --- one line per finding ---
+
+    def test_no_annotations_for_perfect_skill(self):
+        from promptsmith.annotations import annotation_lines
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        result = check_skill_file("good/SKILL.md")
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(annotation_lines(result, "good/SKILL.md", 70), [])
+
+    def test_one_line_per_finding(self):
+        from promptsmith.annotations import annotation_lines
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        result = check_skill_file("weak/SKILL.md")
+        self.assertEqual(result["score"], 15)
+        lines = annotation_lines(result, "weak/SKILL.md", 70)
+        self.assertEqual(len(lines), len(result["findings"]))
+        self.assertGreater(len(lines), 0)
+
+    def test_error_below_line_warning_above_it(self):
+        from promptsmith.annotations import annotation_lines
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        result = check_skill_file("weak/SKILL.md")
+        below = annotation_lines(result, "weak/SKILL.md", 70)
+        self.assertTrue(all(l.startswith("::error ") for l in below))
+        above = annotation_lines(result, "weak/SKILL.md", 5)
+        self.assertTrue(all(l.startswith("::warning ") for l in above))
+
+    def test_line_shape_and_no_line_number(self):
+        from promptsmith.annotations import annotation_lines
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        result = check_skill_file("weak/SKILL.md")
+        lines = annotation_lines(result, "weak/SKILL.md", 70)
+        for line in lines:
+            self.assertIn("file=weak/SKILL.md,", line)
+            self.assertIn("title=promptsmith%3A SKILL.md 15/100 (weak)",
+                          line)
+            # No line= : the rubric's "Vague line N" counts body lines,
+            # not file lines — a number here would point at the wrong line.
+            self.assertNotIn(",line=", line)
+            self.assertIn("::", line)
+
+    # --- folder / config ---
+
+    def test_folder_annotations_join_paths(self):
+        from promptsmith.annotations import annotations_for_folder
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        summary = check_folder(folder)
+        lines = annotations_for_folder(summary, folder, 70)
+        self.assertTrue(any("file=skills/weak-one/SKILL.md" in l
+                            for l in lines))
+        self.assertTrue(any("file=skills/stubborn/SKILL.md" in l
+                            for l in lines))
+        self.assertFalse(any("py-helper" in l for l in lines))
+
+    def test_config_annotations_cover_file_and_folder(self):
+        from promptsmith.annotations import annotations_for_config
+        from promptsmith.skill_check import check_skill_file
+        from promptsmith.skill_gate import gate_payload
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("solo/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        folder_payload = gate_payload(check_folder(folder), 70)
+        file_result = check_skill_file("solo/SKILL.md")
+        lines = annotations_for_config(
+            [folder_payload, file_result], [folder, "solo/SKILL.md"], 70)
+        self.assertTrue(any("file=skills/weak-one/SKILL.md" in l
+                            for l in lines))
+        self.assertTrue(any("file=solo/SKILL.md" in l for l in lines))
+
+    # --- CLI ---
+
+    def test_cli_annotations_folder_prints_lines(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--annotations"])
+        self.assertIn("::error file=skills/weak-one/SKILL.md", out)
+        self.assertIn("::error file=skills/stubborn/SKILL.md", out)
+        anno = [l for l in out.splitlines() if l.startswith("::")]
+        self.assertTrue(anno)
+        # the perfect skill gets no annotation lines at all
+        self.assertFalse(any("py-helper" in l for l in anno))
+
+    def test_cli_annotations_warning_when_above_line(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--annotations",
+                         "--min-score", "5"])
+        self.assertIn("::warning file=skills/weak-one/SKILL.md", out)
+
+    def test_cli_annotations_single_file(self):
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        out = self._run(["skill", "--check", "weak/SKILL.md",
+                         "--annotations"])
+        self.assertIn("::error file=weak/SKILL.md", out)
+        self.assertIn("No frontmatter", out)
+
+    def test_cli_annotations_json_schema(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--annotations",
+                         "--json"])
+        data = json.loads(out)
+        self.assertIn("annotations", data)
+        self.assertTrue(all(l.startswith("::") for l in
+                            data["annotations"]))
+        self.assertTrue(any("weak-one" in l for l in
+                            data["annotations"]))
+
+    def test_cli_annotations_config_json(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("gate.json",
+                    json.dumps({"min_score": 90, "paths": [folder]}))
+        out = self._run(["skill", "--check", "--config", "gate.json",
+                         "--annotations", "--json"])
+        data = json.loads(out)
+        self.assertIn("annotations", data)
+        self.assertTrue(any("stubborn" in l for l in
+                            data["annotations"]))
+
+    def test_cli_annotations_without_check_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--annotations"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_annotations_with_gate_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--annotations"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_annotations_self_check_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "--annotations"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_gate_workflow_includes_annotations(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate"])
+        self.assertIn("promptsmith skill --check skills/ --fail "
+                      "--min-score 70 --annotations", out)
+
+    def test_annotations_exports(self):
+        import promptsmith
+        for name in ("annotations_for_file", "annotations_for_folder",
+                     "annotations_for_config"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name)))
+
+    def test_exported_skill_documents_annotations(self):
+        from promptsmith.skills import render_skill
+        self.assertIn("--annotations", render_skill())
+
+    def test_self_check_still_100_after_skill_edit(self):
+        from promptsmith.skills import check_skill
+        checked = check_skill()
+        self.assertEqual(checked["score"], 100)
+        # The references scorer leaves one informational finding even at
+        # 100 ("No file references mentioned") — that predates this
+        # change; it is not a defect, and the CLI hides it at 100.
+        self.assertTrue(all(
+            f == "No file references mentioned — nothing to check."
+            for f in checked["findings"]))
+
+
+class TestSummary(unittest.TestCase):
+    """v1.40.0: `skill --check` as a Markdown summary for the PR body —
+    a score table, the weakest skills and their top findings, ready to
+    paste into a PR or append to the run summary."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _make_folder(self):
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("skills/weak-one/SKILL.md",
+                    TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        return "skills"
+
+    def _folder_summary(self, min_score=80):
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        return check_folder(folder), folder
+
+    # --- single file ---
+
+    def test_file_summary_pass_verdict(self):
+        from promptsmith.summary import summary_for_file
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        result = check_skill_file("good/SKILL.md")
+        text = summary_for_file(result, "good/SKILL.md", 70)
+        self.assertIn("## PromptSmith skill check — good/SKILL.md", text)
+        self.assertIn("**Verdict: PASS**", text)
+        self.assertIn("100/100 (excellent)", text)
+        self.assertIn("No findings", text)
+
+    def test_file_summary_fail_verdict(self):
+        from promptsmith.summary import summary_for_file
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        result = check_skill_file("weak/SKILL.md")
+        text = summary_for_file(result, "weak/SKILL.md", 80)
+        self.assertIn("**Verdict: FAIL**", text)
+        self.assertIn("15/100 (weak)", text)
+        self.assertIn("### Findings", text)
+        self.assertIn("No frontmatter", text)
+        self.assertIn("Generated by `promptsmith skill --check`", text)
+
+    def test_file_summary_lists_top_3_findings(self):
+        from promptsmith.summary import summary_for_file
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        result = check_skill_file("weak/SKILL.md")
+        self.assertEqual(len(result["findings"]), 11)
+        text = summary_for_file(result, "weak/SKILL.md", 80)
+        bullets = [l for l in text.splitlines()
+                   if l.startswith("- ") and "more finding" not in l]
+        self.assertEqual(len(bullets), 3)
+        self.assertIn("...and 8 more findings", text)
+
+    # --- folder ---
+
+    def test_folder_summary_table_weakest_first(self):
+        from promptsmith.summary import summary_for_folder
+        summary, folder = self._folder_summary()
+        text = summary_for_folder(summary, 80)
+        self.assertIn("## PromptSmith skill check — skills", text)
+        self.assertIn("**Verdict: FAIL**", text)
+        self.assertIn("folder average 41/100", text)
+        self.assertIn("2 of 3 skills below the line", text)
+        rows = [l for l in text.splitlines() if l.startswith("| ")]
+        self.assertEqual(len(rows), 5)  # header + separator + 3 skills
+        self.assertIn("stubborn/SKILL.md | 9", rows[2])
+        self.assertIn("weak-one/SKILL.md | 15", rows[3])
+        self.assertIn("py-helper/SKILL.md | 100", rows[4])
+
+    def test_folder_summary_below_section(self):
+        from promptsmith.summary import summary_for_folder
+        summary, folder = self._folder_summary()
+        text = summary_for_folder(summary, 80)
+        section = text.split("### Below the line")[1]
+        self.assertIn("**stubborn/SKILL.md** — 9/100 (weak)", section)
+        self.assertIn("**weak-one/SKILL.md** — 15/100 (weak)", section)
+        self.assertIn("...and 28 more findings", section)
+        self.assertNotIn("py-helper", section)
+
+    def test_folder_summary_pass_when_all_above_line(self):
+        from promptsmith.summary import summary_for_folder
+        summary, folder = self._folder_summary()
+        text = summary_for_folder(summary, 5)
+        self.assertIn("**Verdict: PASS**", text)
+        self.assertIn("0 of 3 skills below the line", text)
+        self.assertNotIn("Below the line", text)
+
+    def test_folder_summary_empty_folder(self):
+        from promptsmith.summary import summary_for_folder
+        text = summary_for_folder(
+            {"folder": "empty", "count": 0, "files": []}, 70)
+        self.assertIn("No skill files found under empty", text)
+
+    def test_table_escapes_pipes(self):
+        from promptsmith.summary import summary_for_folder
+        summary = {"folder": "s", "count": 1, "average": 50,
+                   "files": [{"file": "a|b/SKILL.md", "score": 50,
+                              "grade": "okay", "parts": {},
+                              "findings": ["x | y"],
+                              "weakest": "examples"}]}
+        text = summary_for_folder(summary, 70)
+        self.assertIn("a\\|b/SKILL.md | 50", text)
+        self.assertNotIn("a|b/SKILL.md | 50", text)
+
+    # --- config ---
+
+    def test_config_summary_sections_and_gate_heading(self):
+        from promptsmith.summary import summary_for_config
+        from promptsmith.skill_check import check_skill_file
+        from promptsmith.skill_gate import gate_payload
+        summary, folder = self._folder_summary()
+        self._write("one/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        one = check_skill_file("one/SKILL.md")
+        one = {**one, "min_score": 80,
+               "passed": one["score"] >= 80}
+        text = summary_for_config(
+            [gate_payload(summary, 80), one], ["skills", "one/SKILL.md"],
+            80)
+        self.assertIn("## PromptSmith skill gate — FAIL "
+                      "(3 of 4 skills below 80)", text)
+        self.assertIn("### skills", text)
+        self.assertIn("### one/SKILL.md", text)
+        self.assertIn("**Verdict: FAIL** — pass line 80/100 — "
+                      "15/100 (weak)", text)
+
+    def test_config_summary_pass_heading(self):
+        from promptsmith.summary import summary_for_config
+        from promptsmith.skill_gate import gate_payload
+        summary, folder = self._folder_summary()
+        text = summary_for_config([gate_payload(summary, 5)],
+                                  ["skills"], 5)
+        self.assertIn("## PromptSmith skill gate — PASS "
+                      "(0 of 3 skills below 5)", text)
+
+    def test_config_summary_no_payloads(self):
+        from promptsmith.summary import summary_for_config
+        self.assertIn("No skills checked.",
+                      summary_for_config([], [], 70))
+
+    # --- CLI ---
+
+    def test_cli_summary_folder_prints_markdown(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--summary",
+                         "--min-score", "80"])
+        self.assertIn("## PromptSmith skill check — skills", out)
+        self.assertIn("| stubborn/SKILL.md | 9 |", out)
+        self.assertIn("### Below the line", out)
+        # The table print still comes first — the summary follows it.
+        self.assertLess(out.index("Skill check"),
+                        out.index("## PromptSmith skill check"))
+
+    def test_cli_summary_single_file(self):
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        out = self._run(["skill", "--check", "weak/SKILL.md",
+                         "--summary", "--min-score", "80"])
+        self.assertIn("## PromptSmith skill check — weak/SKILL.md", out)
+        self.assertIn("**Verdict: FAIL**", out)
+
+    def test_cli_summary_json_schema(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--summary",
+                         "--min-score", "80", "--json"])
+        payload = json.loads(out)
+        self.assertIsInstance(payload["summary"], str)
+        self.assertTrue(payload["summary"].startswith(
+            "## PromptSmith skill check — skills"))
+        self.assertIn("| weak-one/SKILL.md | 15 |", payload["summary"])
+
+    def test_cli_summary_config_json(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("skill-gate.json", json.dumps(
+            {"min_score": 80, "paths": [folder]}))
+        out = self._run(["skill", "--check", "--config",
+                         "skill-gate.json", "--summary", "--json"])
+        envelope = json.loads(out)
+        self.assertIn("## PromptSmith skill gate — FAIL",
+                      envelope["summary"])
+        self.assertIn("### skills", envelope["summary"])
+
+    def test_cli_summary_without_check_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--summary"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_summary_with_gate_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--summary"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_summary_self_check_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "--summary"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_summary_and_annotations_together(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--summary",
+                         "--annotations", "--min-score", "80"])
+        self.assertIn("::error ", out)
+        self.assertIn("## PromptSmith skill check — skills", out)
+        self.assertLess(out.index("::error "),
+                        out.index("## PromptSmith skill check"))
+
+    def test_cli_gate_workflow_includes_summary_step(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate"])
+        self.assertIn("promptsmith skill --check skills/ --summary "
+                      "--min-score 70 >> $GITHUB_STEP_SUMMARY", out)
+        self.assertIn("if: always()", out)
+
+    def test_summary_exports(self):
+        import promptsmith
+        for name in ("summary_for_file", "summary_for_folder",
+                     "summary_for_config"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name)))
+
+    def test_exported_skill_documents_summary(self):
+        from promptsmith.skills import render_skill
+        self.assertIn("--summary", render_skill())
+
+    def test_self_check_still_100_after_skill_edit(self):
+        from promptsmith.skills import check_skill
+        checked = check_skill()
+        self.assertEqual(checked["score"], 100)
+        # The references scorer leaves one informational finding even at
+        # 100 ("No file references mentioned") — that predates this
+        # change; it is not a defect, and the summary hides it at 100.
+        self.assertTrue(all(
+            f == "No file references mentioned — nothing to check."
+            for f in checked["findings"]))
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -4576,7 +5068,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="424">424</strong>', self.page)
+        self.assertIn('<strong data-count="467">467</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

@@ -160,7 +160,13 @@ def _workflow_section():
         "enforce it: `skill --check` takes a minimum score and a list of "
         "folders from a config file, and `skill --gate` prints the "
         "ready-to-paste workflow and pre-commit hook that run the check "
-        "on every push.\n"
+        "on every push. In CI, `--annotations` prints GitHub "
+        "`::warning`/`::error` lines for every finding, so each weak "
+        "part shows inline on the pull request next to the skill file "
+        "it belongs to, and `--summary` prints the same check as "
+        "Markdown — a score table, the weakest skills and their top "
+        "findings — ready to paste into a PR body; the workflow "
+        "`skill --gate` prints appends it to the run summary itself.\n"
     )
 
 

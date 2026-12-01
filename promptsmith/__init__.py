@@ -3,6 +3,8 @@
 Zero dependencies, works offline. Built by Hassan Abbasi.
 """
 
+from .annotations import (annotations_for_config, annotations_for_file,
+                          annotations_for_folder)
 from .audit import (audit_library, audit_payload, find_duplicates,
                     never_improved_names, normalize_text, untagged_names,
                     weak_names)
@@ -29,6 +31,8 @@ from .search import search_library
 from .scorer import grade, score_prompt
 from .batch_skill import (batch_skill_payload, enhance_folder,
                          find_skill_files)
+from .summary import (summary_for_config, summary_for_file,
+                      summary_for_folder)
 from .skill_check import (check_folder, check_folder_payload,
                           check_skill_file)
 from .skill_gate import (DEFAULT_MIN_SCORE, gate_payload, gate_summary,
@@ -41,7 +45,7 @@ from .skills import (check_skill, enhance_own_skill, render_skill,
 from .templates import names, placeholders, render, TEMPLATES
 from .tokens import context_share, estimate_tokens, token_report
 
-__version__ = "1.38.0"
+__version__ = "1.40.0"
 __all__ = ["load_default", "predict_intent", "check_library", "check_name", "check_payload", "enhance", "improve_prompt", "what_improved", "score_prompt", "grade", "compare_prompts", "cost_estimate", "cost_report", "known_models", "word_diff", "diff_stats", "render_diff", "diff_payload", "export_json", "export_markdown", "export_payload", "render", "names", "placeholders", "TEMPLATES", "render_skill", "write_skill", "log_score", "load_history", "trend", "sparkline", "verdict", "save_entry", "load_library", "entries_for", "summarize", "filter_by_tags",
     "init_project", "estimate_tokens", "token_report", "context_share",
     "tag_summary", "audit_library", "audit_payload", "find_duplicates",
@@ -56,4 +60,6 @@ __all__ = ["load_default", "predict_intent", "check_library", "check_name", "che
     "enhance_folder", "batch_skill_payload", "check_folder",
     "check_folder_payload", "check_skill_file", "DEFAULT_MIN_SCORE",
     "gate_summary", "gate_payload", "load_gate_config",
-    "render_workflow", "render_precommit_hook"]
+    "render_workflow", "render_precommit_hook", "annotations_for_file",
+    "annotations_for_folder", "annotations_for_config",
+    "summary_for_file", "summary_for_folder", "summary_for_config"]

@@ -6,6 +6,8 @@ import os
 import sys
 
 from . import __version__, enhance
+from .annotations import (annotations_for_config, annotations_for_file,
+                          annotations_for_folder)
 from .audit import DEFAULT_WEAK, audit_library, audit_payload
 from .check import check_library, check_name, check_payload
 from .classifier import predict_intent
@@ -36,6 +38,8 @@ from .skill_gate import (DEFAULT_MIN_SCORE, gate_payload, gate_summary,
 from .skill_enhance import enhance_skill_file, skill_enhance_payload
 from .skills import (SKILL_NAME, check_skill, enhance_own_skill, render_skill,
                     skill_check_payload, write_skill)
+from .summary import (summary_for_config, summary_for_file,
+                      summary_for_folder)
 from .stats import stats_payload
 from .templates import TEMPLATES, names, placeholders, render
 from .tokens import estimate_tokens, token_report
@@ -909,13 +913,22 @@ def cmd_skill(args):
         print("Error: --min-score only works with --check or --gate.",
               file=sys.stderr)
         sys.exit(1)
+    if args.annotations and not args.check:
+        print("Error: --annotations only works with --check on a file "
+              "or folder.", file=sys.stderr)
+        sys.exit(1)
+    if args.summary and not args.check:
+        print("Error: --summary only works with --check on a file "
+              "or folder.", file=sys.stderr)
+        sys.exit(1)
     min_score = _resolve_min_score(args, config)
     if args.gate:
         if (args.path is not None or args.check or args.enhance
-                or args.out):
+                or args.out or args.annotations or args.summary):
             print("Error: --gate prints the CI workflow and pre-commit "
                   "hook — it doesn't combine with --check, --enhance, "
-                  "--out or a path.", file=sys.stderr)
+                  "--out, --annotations, --summary or a path.",
+                  file=sys.stderr)
             sys.exit(1)
         paths = config["paths"] if config is not None else []
         print(render_workflow(min_score, paths))
@@ -937,6 +950,18 @@ def cmd_skill(args):
     if config is not None and config["paths"]:
         _cmd_skill_check_config(args, config, min_score)
         return
+    if args.annotations:
+        print("Error: --annotations needs a file or folder to annotate "
+              "— pass a path to `skill --check`, or list folders in a "
+              "gate config. The exported skill has no file in the repo.",
+              file=sys.stderr)
+        sys.exit(1)
+    if args.summary:
+        print("Error: --summary needs a file or folder to summarize "
+              "— pass a path to `skill --check`, or list folders in a "
+              "gate config. The exported skill has no file in the repo.",
+              file=sys.stderr)
+        sys.exit(1)
     checked = enhanced = None
     if args.check or args.enhance:
         checked = check_skill()
@@ -1055,10 +1080,27 @@ def _cmd_skill_check_path(args, path, min_score):
                   "<name>/SKILL.md files.")
             return
         gate = gate_summary(summary, min_score)
+        lines = (annotations_for_folder(summary, path, min_score)
+                 if args.annotations else [])
+        text = (summary_for_folder(summary, min_score)
+                if args.summary else None)
         if args.json:
-            print(json.dumps(gate_payload(summary, min_score), indent=2))
+            payload = gate_payload(summary, min_score)
+            if args.annotations:
+                payload["annotations"] = lines
+            if args.summary:
+                payload["summary"] = text
+            print(json.dumps(payload, indent=2))
         else:
             _print_folder_check(path, summary, gate)
+        if lines and not args.json:
+            # With --json the lines live in the payload instead — printing
+            # them after the JSON would corrupt stdout for dashboards.
+            print("\n".join(lines))
+        if text and not args.json:
+            # Same rule as annotations: the summary lives in the
+            # payload under --json, never after it on stdout.
+            print(f"\n{text}")
         if args.fail and gate["below"]:
             sys.exit(1)
         return
@@ -1070,12 +1112,24 @@ def _cmd_skill_check_path(args, path, min_score):
     except (OSError, UnicodeDecodeError) as e:
         print(f"Error: can't read {path}: {e}", file=sys.stderr)
         sys.exit(1)
+    lines = (annotations_for_file(result, path, min_score)
+             if args.annotations else [])
+    text = (summary_for_file(result, path, min_score)
+            if args.summary else None)
     if args.json:
-        print(json.dumps({**result, "min_score": min_score,
-                          "passed": result["score"] >= min_score},
-                         indent=2))
+        payload = {**result, "min_score": min_score,
+                   "passed": result["score"] >= min_score}
+        if args.annotations:
+            payload["annotations"] = lines
+        if args.summary:
+            payload["summary"] = text
+        print(json.dumps(payload, indent=2))
     else:
         _print_file_check(path, result)
+    if lines and not args.json:
+        print("\n".join(lines))
+    if text and not args.json:
+        print(f"\n{text}")
     if args.fail and result["score"] < min_score:
         sys.exit(1)
 
@@ -1090,6 +1144,7 @@ def _cmd_skill_check_config(args, config, min_score):
     shallow = args.shallow or config["shallow"]
     all_below = []
     payloads = []
+    checked_paths = []
     any_checked = False
     for path in config["paths"]:
         if not os.path.exists(path):
@@ -1106,6 +1161,7 @@ def _cmd_skill_check_config(args, config, min_score):
             gate = gate_summary(summary, min_score)
             all_below.extend(gate["below"])
             payloads.append(gate_payload(summary, min_score))
+            checked_paths.append(path)
             if not args.json:
                 _print_folder_check(path, summary, gate)
         else:
@@ -1123,17 +1179,31 @@ def _cmd_skill_check_config(args, config, min_score):
                 all_below.append(result["file"])
             payloads.append({**result, "min_score": min_score,
                              "passed": result["score"] >= min_score})
+            checked_paths.append(path)
             if not args.json:
                 _print_file_check(path, result)
+    lines = (annotations_for_config(payloads, checked_paths, min_score)
+             if args.annotations else [])
+    text = (summary_for_config(payloads, checked_paths, min_score)
+            if args.summary else None)
     if args.json:
-        print(json.dumps({"min_score": min_score,
-                          "passed": not all_below,
-                          "below": all_below,
-                          "checks": payloads}, indent=2))
+        envelope = {"min_score": min_score,
+                    "passed": not all_below,
+                    "below": all_below,
+                    "checks": payloads}
+        if args.annotations:
+            envelope["annotations"] = lines
+        if args.summary:
+            envelope["summary"] = text
+        print(json.dumps(envelope, indent=2))
     elif any_checked:
         print(f"{bold('Gate verdict:')} "
               f"{'PASS' if not all_below else 'FAIL'}  "
               f"(every skill at or above {min_score})\n")
+    if lines and not args.json:
+        print("\n".join(lines))
+    if text and not args.json:
+        print(f"\n{text}")
     if args.fail and all_below:
         sys.exit(1)
 
@@ -1511,6 +1581,20 @@ def build_parser():
     k.add_argument("--gate", action="store_true",
                    help="Print the GitHub Actions workflow and pre-commit "
                         "hook that gate your skills at the pass line")
+    k.add_argument("--annotations", action="store_true",
+                   help="With --check on a file or folder: also print "
+                        "GitHub Actions annotation lines (::warning / "
+                        "::error) so each finding shows inline on the "
+                        "pull request, on the skill file it belongs to "
+                        "(with --json they go in the 'annotations' key "
+                        "instead, so stdout stays pure JSON)")
+    k.add_argument("--summary", action="store_true",
+                   help="With --check on a file or folder: also print "
+                        "the check as Markdown — a score table, the "
+                        "weakest skills and their top findings — ready "
+                        "to paste into a PR body (with --json it goes "
+                        "in the 'summary' key instead, so stdout stays "
+                        "pure JSON)")
     k.set_defaults(func=cmd_skill)
 
     ke = sub.add_parser("skill-enhance", help="Score and rewrite an agent "

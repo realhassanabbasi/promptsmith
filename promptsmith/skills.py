@@ -166,7 +166,17 @@ def _workflow_section():
         "it belongs to, and `--summary` prints the same check as "
         "Markdown — a score table, the weakest skills and their top "
         "findings — ready to paste into a PR body; the workflow "
-        "`skill --gate` prints appends it to the run summary itself.\n"
+        "`skill --gate` prints appends it to the run summary itself. "
+        "And `--sarif` prints the same check as a SARIF 2.1.0 report "
+        "— one rule per rubric part, one result per finding — so "
+        "GitHub code scanning shows each finding on the skill file it "
+        "belongs to; the workflow `skill --gate` prints uploads it "
+        "with the codeql-action/upload-sarif step. And `--junit` "
+        "prints the same check as a JUnit XML report — one test suite "
+        "per skill file, one test case per rubric part, each finding "
+        "a failure — so CI test viewers show each finding as a failed "
+        "test case; the workflow `skill --gate` prints publishes it "
+        "with the mikepenz/action-junit-report step.\n"
     )
 
 

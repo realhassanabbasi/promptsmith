@@ -40,6 +40,8 @@ from .skills import (SKILL_NAME, check_skill, enhance_own_skill, render_skill,
                     skill_check_payload, write_skill)
 from .summary import (summary_for_config, summary_for_file,
                       summary_for_folder)
+from .sarif import sarif_for_config, sarif_for_file, sarif_for_folder
+from .junit import junit_for_config, junit_for_file, junit_for_folder
 from .stats import stats_payload
 from .templates import TEMPLATES, names, placeholders, render
 from .tokens import estimate_tokens, token_report
@@ -921,13 +923,45 @@ def cmd_skill(args):
         print("Error: --summary only works with --check on a file "
               "or folder.", file=sys.stderr)
         sys.exit(1)
+    if args.sarif and not args.check:
+        print("Error: --sarif only works with --check on a file "
+              "or folder.", file=sys.stderr)
+        sys.exit(1)
+    if args.sarif and (args.annotations or args.summary) \
+            and not args.json:
+        # --sarif owns stdout (pure JSON for the scanner) — the table,
+        # the annotation lines and the Markdown would corrupt it.
+        print("Error: --sarif prints pure JSON — combine it with "
+              "--annotations or --summary only under --json, where all "
+              "three live in the payload.", file=sys.stderr)
+        sys.exit(1)
+    if args.junit and not args.check:
+        print("Error: --junit only works with --check on a file "
+              "or folder.", file=sys.stderr)
+        sys.exit(1)
+    if args.sarif and args.junit and not args.json:
+        # Both own stdout — each prints its own document.
+        print("Error: --sarif and --junit each print their own "
+              "document — combine them only under --json, where both "
+              "live in the payload.", file=sys.stderr)
+        sys.exit(1)
+    if args.junit and (args.annotations or args.summary) \
+            and not args.json:
+        # --junit owns stdout (pure XML for the report action) — the
+        # table, the annotation lines and the Markdown would corrupt it.
+        print("Error: --junit prints pure XML — combine it with "
+              "--annotations or --summary only under --json, where all "
+              "three live in the payload.", file=sys.stderr)
+        sys.exit(1)
     min_score = _resolve_min_score(args, config)
     if args.gate:
         if (args.path is not None or args.check or args.enhance
-                or args.out or args.annotations or args.summary):
+                or args.out or args.annotations or args.summary
+                or args.sarif or args.junit):
             print("Error: --gate prints the CI workflow and pre-commit "
                   "hook — it doesn't combine with --check, --enhance, "
-                  "--out, --annotations, --summary or a path.",
+                  "--out, --annotations, --summary, --sarif, --junit "
+                  "or a path.",
                   file=sys.stderr)
             sys.exit(1)
         paths = config["paths"] if config is not None else []
@@ -958,6 +992,18 @@ def cmd_skill(args):
         sys.exit(1)
     if args.summary:
         print("Error: --summary needs a file or folder to summarize "
+              "— pass a path to `skill --check`, or list folders in a "
+              "gate config. The exported skill has no file in the repo.",
+              file=sys.stderr)
+        sys.exit(1)
+    if args.sarif:
+        print("Error: --sarif needs a file or folder to report on "
+              "— pass a path to `skill --check`, or list folders in a "
+              "gate config. The exported skill has no file in the repo.",
+              file=sys.stderr)
+        sys.exit(1)
+    if args.junit:
+        print("Error: --junit needs a file or folder to report on "
               "— pass a path to `skill --check`, or list folders in a "
               "gate config. The exported skill has no file in the repo.",
               file=sys.stderr)
@@ -1084,13 +1130,29 @@ def _cmd_skill_check_path(args, path, min_score):
                  if args.annotations else [])
         text = (summary_for_folder(summary, min_score)
                 if args.summary else None)
+        report = (sarif_for_folder(summary, path, min_score, __version__)
+                  if args.sarif else None)
+        junit_report = (junit_for_folder(summary, path, min_score)
+                        if args.junit else None)
         if args.json:
             payload = gate_payload(summary, min_score)
             if args.annotations:
                 payload["annotations"] = lines
             if args.summary:
                 payload["summary"] = text
+            if report is not None:
+                payload["sarif"] = report
+            if junit_report is not None:
+                payload["junit"] = junit_report
             print(json.dumps(payload, indent=2))
+        elif report is not None:
+            # --sarif owns stdout: the table would corrupt the file
+            # the scanner reads, so only the report is printed.
+            print(json.dumps(report, indent=2))
+        elif junit_report is not None:
+            # --junit owns stdout: the table would corrupt the file
+            # the report action reads, so only the report is printed.
+            print(junit_report)
         else:
             _print_folder_check(path, summary, gate)
         if lines and not args.json:
@@ -1116,6 +1178,10 @@ def _cmd_skill_check_path(args, path, min_score):
              if args.annotations else [])
     text = (summary_for_file(result, path, min_score)
             if args.summary else None)
+    report = (sarif_for_file(result, path, min_score, __version__)
+              if args.sarif else None)
+    junit_report = (junit_for_file(result, path, min_score)
+                    if args.junit else None)
     if args.json:
         payload = {**result, "min_score": min_score,
                    "passed": result["score"] >= min_score}
@@ -1123,7 +1189,18 @@ def _cmd_skill_check_path(args, path, min_score):
             payload["annotations"] = lines
         if args.summary:
             payload["summary"] = text
+        if report is not None:
+            payload["sarif"] = report
+        if junit_report is not None:
+            payload["junit"] = junit_report
         print(json.dumps(payload, indent=2))
+    elif report is not None:
+        # --sarif owns stdout: pure JSON for the scanner, no part bars.
+        print(json.dumps(report, indent=2))
+    elif junit_report is not None:
+        # --junit owns stdout: pure XML for the report action, no part
+        # bars.
+        print(junit_report)
     else:
         _print_file_check(path, result)
     if lines and not args.json:
@@ -1146,6 +1223,10 @@ def _cmd_skill_check_config(args, config, min_score):
     payloads = []
     checked_paths = []
     any_checked = False
+    # --sarif/--junit own stdout (pure JSON/XML for the scanner and
+    # the report action) — the per-path tables and the verdict line
+    # stay silent, same as the path check.
+    report_only = (args.sarif or args.junit) and not args.json
     for path in config["paths"]:
         if not os.path.exists(path):
             print(f"Warning: gate config lists {path}, but it doesn't "
@@ -1162,7 +1243,7 @@ def _cmd_skill_check_config(args, config, min_score):
             all_below.extend(gate["below"])
             payloads.append(gate_payload(summary, min_score))
             checked_paths.append(path)
-            if not args.json:
+            if not args.json and not report_only:
                 _print_folder_check(path, summary, gate)
         else:
             if shallow:
@@ -1180,12 +1261,17 @@ def _cmd_skill_check_config(args, config, min_score):
             payloads.append({**result, "min_score": min_score,
                              "passed": result["score"] >= min_score})
             checked_paths.append(path)
-            if not args.json:
+            if not args.json and not report_only:
                 _print_file_check(path, result)
     lines = (annotations_for_config(payloads, checked_paths, min_score)
              if args.annotations else [])
     text = (summary_for_config(payloads, checked_paths, min_score)
             if args.summary else None)
+    report = (sarif_for_config(payloads, checked_paths, min_score,
+                               __version__)
+              if args.sarif else None)
+    junit_report = (junit_for_config(payloads, checked_paths, min_score)
+                    if args.junit else None)
     if args.json:
         envelope = {"min_score": min_score,
                     "passed": not all_below,
@@ -1195,7 +1281,15 @@ def _cmd_skill_check_config(args, config, min_score):
             envelope["annotations"] = lines
         if args.summary:
             envelope["summary"] = text
+        if report is not None:
+            envelope["sarif"] = report
+        if junit_report is not None:
+            envelope["junit"] = junit_report
         print(json.dumps(envelope, indent=2))
+    elif report is not None:
+        print(json.dumps(report, indent=2))
+    elif junit_report is not None:
+        print(junit_report)
     elif any_checked:
         print(f"{bold('Gate verdict:')} "
               f"{'PASS' if not all_below else 'FAIL'}  "
@@ -1595,6 +1689,23 @@ def build_parser():
                         "to paste into a PR body (with --json it goes "
                         "in the 'summary' key instead, so stdout stays "
                         "pure JSON)")
+    k.add_argument("--sarif", action="store_true",
+                   help="With --check on a file or folder: print the "
+                        "check as a SARIF 2.1.0 report instead of the "
+                        "table — one rule per rubric part, one result "
+                        "per finding — so GitHub code scanning shows "
+                        "each finding on the skill file it belongs to "
+                        "(redirect stdout to a .sarif file for upload; "
+                        "with --json it goes in the 'sarif' key instead)")
+    k.add_argument("--junit", action="store_true",
+                   help="With --check on a file or folder: print the "
+                        "check as a JUnit XML report instead of the "
+                        "table — one test suite per skill file, one "
+                        "test case per rubric part, each finding a "
+                        "failure — so CI test viewers show each finding "
+                        "as a failed test case (redirect stdout to a "
+                        ".xml file for the report action; with --json "
+                        "it goes in the 'junit' key instead)")
     k.set_defaults(func=cmd_skill)
 
     ke = sub.add_parser("skill-enhance", help="Score and rewrite an agent "

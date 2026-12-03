@@ -38,14 +38,17 @@ from .skill_check import (check_folder, check_folder_payload,
 from .skill_gate import (DEFAULT_MIN_SCORE, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
                          render_workflow)
-from .skill_enhance import enhance_skill, score_skill, skill_enhance_payload
+from .skill_enhance import (enhance_skill, score_skill, score_skill_tagged,
+                            skill_enhance_payload)
+from .sarif import sarif_for_config, sarif_for_file, sarif_for_folder
+from .junit import junit_for_config, junit_for_file, junit_for_folder
 from .stats import stats_payload
 from .skills import (check_skill, enhance_own_skill, render_skill,
                      skill_check_payload, write_skill)
 from .templates import names, placeholders, render, TEMPLATES
 from .tokens import context_share, estimate_tokens, token_report
 
-__version__ = "1.40.0"
+__version__ = "1.42.0"
 __all__ = ["load_default", "predict_intent", "check_library", "check_name", "check_payload", "enhance", "improve_prompt", "what_improved", "score_prompt", "grade", "compare_prompts", "cost_estimate", "cost_report", "known_models", "word_diff", "diff_stats", "render_diff", "diff_payload", "export_json", "export_markdown", "export_payload", "render", "names", "placeholders", "TEMPLATES", "render_skill", "write_skill", "log_score", "load_history", "trend", "sparkline", "verdict", "save_entry", "load_library", "entries_for", "summarize", "filter_by_tags",
     "init_project", "estimate_tokens", "token_report", "context_share",
     "tag_summary", "audit_library", "audit_payload", "find_duplicates",
@@ -55,11 +58,14 @@ __all__ = ["load_default", "predict_intent", "check_library", "check_name", "che
     "search_library", "delete_entry", "rename_entry", "refresh_library",
     "refresh_name", "refresh_payload", "prune_library", "prune_history",
     "prune_payload", "doctor_report", "doctor_fix", "doctor_payload",
-    "score_skill", "enhance_skill", "skill_enhance_payload", "check_skill",
+    "score_skill", "score_skill_tagged", "enhance_skill",
+    "skill_enhance_payload", "check_skill",
     "enhance_own_skill", "skill_check_payload", "find_skill_files",
     "enhance_folder", "batch_skill_payload", "check_folder",
     "check_folder_payload", "check_skill_file", "DEFAULT_MIN_SCORE",
     "gate_summary", "gate_payload", "load_gate_config",
     "render_workflow", "render_precommit_hook", "annotations_for_file",
     "annotations_for_folder", "annotations_for_config",
-    "summary_for_file", "summary_for_folder", "summary_for_config"]
+    "summary_for_file", "summary_for_folder", "summary_for_config",
+    "sarif_for_file", "sarif_for_folder", "sarif_for_config",
+    "junit_for_file", "junit_for_folder", "junit_for_config"]

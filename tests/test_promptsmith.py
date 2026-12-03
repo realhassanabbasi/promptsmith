@@ -307,9 +307,9 @@ class TestSkill(unittest.TestCase):
         md = render_skill()
         self.assertIn("improvement loop", md.split("---")[1])
 
-    def test_version_is_1_39_0(self):
+    def test_version_is_1_42_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.40.0")
+        self.assertEqual(promptsmith.__version__, "1.42.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -5046,6 +5046,718 @@ class TestSummary(unittest.TestCase):
             for f in checked["findings"]))
 
 
+class TestSarif(unittest.TestCase):
+    """v1.41.0: `skill --check` as a SARIF 2.1.0 report — one rule per
+    rubric part, one result per finding — so GitHub code scanning shows
+    each finding on the skill file it belongs to."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _make_folder(self):
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("skills/weak-one/SKILL.md",
+                    TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        return "skills"
+
+    def _weak_result(self):
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        return check_skill_file("weak/SKILL.md")
+
+    # --- tagged findings ---
+
+    def test_tagged_findings_match_findings_in_order(self):
+        from promptsmith.skill_enhance import score_skill_tagged
+        overall, parts, tagged = score_skill_tagged(
+            TestSkillEnhance.WEAK_SKILL, "/tmp")
+        self.assertEqual(overall, 15)
+        self.assertEqual(len(tagged), 11)
+        self.assertEqual([t["part"] for t in tagged],
+                         ["frontmatter", "instructions", "instructions",
+                          "instructions", "instructions", "examples",
+                          "workflow", "workflow", "workflow",
+                          "references", "constraints"])
+
+    def test_check_result_carries_tagged_findings(self):
+        result = self._weak_result()
+        self.assertEqual([t["finding"] for t in result["tagged_findings"]],
+                         result["findings"])
+        self.assertEqual(result["tagged_findings"][0]["part"],
+                         "frontmatter")
+        self.assertEqual(result["tagged_findings"][0]["finding"],
+                         result["findings"][0])
+
+    def test_tagged_fallback_uses_weakest_part(self):
+        # a hand-built result without tagged_findings still reports —
+        # every finding under the weakest part, never silently dropped
+        from promptsmith.sarif import sarif_for_file
+        result = {"file": "x/SKILL.md", "score": 15, "grade": "weak",
+                  "parts": {"frontmatter": 0, "instructions": 25,
+                            "examples": 0, "workflow": 0,
+                            "references": 75, "constraints": 10},
+                  "findings": ["No frontmatter — add one."],
+                  "weakest": "frontmatter"}
+        doc = sarif_for_file(result, "x/SKILL.md", 70, "1.41.0")
+        self.assertEqual(len(doc["runs"][0]["results"]), 1)
+        self.assertEqual(doc["runs"][0]["results"][0]["ruleId"],
+                         "promptsmith-frontmatter")
+
+    # --- document shape ---
+
+    def test_sarif_document_shape(self):
+        from promptsmith.sarif import sarif_for_file
+        result = self._weak_result()
+        doc = sarif_for_file(result, "weak/SKILL.md", 80, "1.41.0")
+        self.assertEqual(
+            doc["$schema"],
+            "https://json.schemastore.org/sarif-2.1.0.json")
+        self.assertEqual(doc["version"], "2.1.0")
+        run = doc["runs"][0]
+        driver = run["tool"]["driver"]
+        self.assertEqual(driver["name"], "PromptSmith")
+        self.assertEqual(driver["version"], "1.41.0")
+        self.assertEqual(driver["semanticVersion"], "1.41.0")
+        self.assertEqual(driver["informationUri"],
+                         "https://github.com/realhassanabbasi/promptsmith")
+        self.assertEqual(run["properties"],
+                         {"minScore": 80, "passed": False})
+
+    def test_rules_are_the_six_parts(self):
+        from promptsmith.sarif import sarif_for_file
+        result = self._weak_result()
+        doc = sarif_for_file(result, "weak/SKILL.md", 80, "1.41.0")
+        rules = doc["runs"][0]["tool"]["driver"]["rules"]
+        self.assertEqual([r["id"] for r in rules],
+                         ["promptsmith-frontmatter",
+                          "promptsmith-instructions",
+                          "promptsmith-examples",
+                          "promptsmith-workflow",
+                          "promptsmith-references",
+                          "promptsmith-constraints"])
+        for rule in rules:
+            self.assertIn("shortDescription", rule)
+            self.assertIn("fullDescription", rule)
+            self.assertIn("help", rule)
+            self.assertEqual(rule["defaultConfiguration"]["level"],
+                             "warning")
+
+    def test_level_mapping(self):
+        from promptsmith.sarif import level_for_part
+        self.assertEqual(level_for_part(0, 70), "error")
+        self.assertEqual(level_for_part(69, 70), "error")
+        self.assertEqual(level_for_part(70, 70), "warning")
+        self.assertEqual(level_for_part(85, 70), "warning")
+        self.assertEqual(level_for_part(90, 70), "note")
+        self.assertEqual(level_for_part(100, 70), "note")
+
+    # --- single file ---
+
+    def test_file_results_count_and_rule_ids(self):
+        from promptsmith.sarif import sarif_for_file
+        result = self._weak_result()
+        doc = sarif_for_file(result, "weak/SKILL.md", 80, "1.41.0")
+        results = doc["runs"][0]["results"]
+        self.assertEqual(len(results), 11)
+        self.assertEqual([r["ruleId"] for r in results],
+                         [f"promptsmith-{t['part']}" for t in
+                          result["tagged_findings"]])
+        self.assertEqual(results[0]["message"]["text"],
+                         result["findings"][0])
+
+    def test_file_result_levels_follow_part_scores(self):
+        from promptsmith.sarif import sarif_for_file
+        result = self._weak_result()
+        # at 80 every part of the weak skill is below the line: all error
+        doc = sarif_for_file(result, "weak/SKILL.md", 80, "1.41.0")
+        levels = [r["level"] for r in doc["runs"][0]["results"]]
+        self.assertEqual(levels, ["error"] * 11)
+        # at 70 the references part (75) clears the line: one warning
+        doc = sarif_for_file(result, "weak/SKILL.md", 70, "1.41.0")
+        levels = [r["level"] for r in doc["runs"][0]["results"]]
+        self.assertEqual(levels.count("warning"), 1)
+        self.assertEqual(levels.count("error"), 10)
+        warning = [r for r in doc["runs"][0]["results"]
+                   if r["level"] == "warning"][0]
+        self.assertEqual(warning["ruleId"], "promptsmith-references")
+
+    def test_file_locations_carry_path_and_no_region(self):
+        from promptsmith.sarif import sarif_for_file
+        result = self._weak_result()
+        doc = sarif_for_file(result, "weak/SKILL.md", 80, "1.41.0")
+        for res in doc["runs"][0]["results"]:
+            loc = res["locations"][0]["physicalLocation"]
+            self.assertEqual(loc["artifactLocation"]["uri"],
+                             "weak/SKILL.md")
+            # no region on purpose: "Vague line N" counts body lines,
+            # not file lines — a line number would point wrong
+            self.assertNotIn("region", loc)
+
+    def test_perfect_skill_has_no_results(self):
+        from promptsmith.sarif import sarif_for_file
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        result = check_skill_file("good/SKILL.md")
+        doc = sarif_for_file(result, "good/SKILL.md", 80, "1.41.0")
+        self.assertEqual(doc["runs"][0]["results"], [])
+        self.assertTrue(doc["runs"][0]["properties"]["passed"])
+
+    # --- folder ---
+
+    def test_folder_sarif_rejoins_paths(self):
+        from promptsmith.sarif import sarif_for_folder
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        doc = sarif_for_folder(check_folder(folder), folder, 80, "1.41.0")
+        results = doc["runs"][0]["results"]
+        # weak-one 11 + stubborn 31; the 100/100 skill contributes none
+        self.assertEqual(len(results), 42)
+        uris = {r["locations"][0]["physicalLocation"]
+                ["artifactLocation"]["uri"] for r in results}
+        self.assertEqual(uris, {"skills/weak-one/SKILL.md",
+                                "skills/stubborn/SKILL.md"})
+        self.assertFalse(doc["runs"][0]["properties"]["passed"])
+
+    def test_folder_passed_when_all_above_line(self):
+        from promptsmith.sarif import sarif_for_folder
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        doc = sarif_for_folder(check_folder(folder), folder, 5, "1.41.0")
+        self.assertTrue(doc["runs"][0]["properties"]["passed"])
+        # findings still reported — the gate passed, the flaws did not
+        # vanish; levels follow the part scores against the low line
+        self.assertEqual(len(doc["runs"][0]["results"]), 42)
+
+    # --- config ---
+
+    def test_config_sarif_mixes_folder_and_file(self):
+        from promptsmith.sarif import sarif_for_config
+        from promptsmith.skill_check import check_folder, check_skill_file
+        from promptsmith.skill_gate import gate_payload
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("solo/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        payloads = [gate_payload(check_folder(folder), 80),
+                    {**check_skill_file("solo/SKILL.md"),
+                     "min_score": 80, "passed": False}]
+        doc = sarif_for_config(payloads, [folder, "solo/SKILL.md"],
+                               80, "1.41.0")
+        results = doc["runs"][0]["results"]
+        self.assertEqual(len(results), 42 + 11)
+        uris = {r["locations"][0]["physicalLocation"]
+                ["artifactLocation"]["uri"] for r in results}
+        self.assertIn("solo/SKILL.md", uris)
+        self.assertIn("skills/weak-one/SKILL.md", uris)
+        self.assertFalse(doc["runs"][0]["properties"]["passed"])
+
+    def test_config_sarif_empty(self):
+        from promptsmith.sarif import sarif_for_config
+        doc = sarif_for_config([], [], 80, "1.41.0")
+        self.assertEqual(doc["runs"][0]["results"], [])
+        self.assertTrue(doc["runs"][0]["properties"]["passed"])
+
+    # --- CLI ---
+
+    def test_cli_sarif_prints_pure_json(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--sarif",
+                         "--min-score", "80"])
+        data = json.loads(out)  # the whole stdout parses — no table
+        self.assertEqual(data["version"], "2.1.0")
+        self.assertEqual(len(data["runs"][0]["results"]), 42)
+        self.assertNotIn("Skill check", out)
+        self.assertFalse(data["runs"][0]["properties"]["passed"])
+
+    def test_cli_sarif_single_file(self):
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        out = self._run(["skill", "--check", "weak/SKILL.md", "--sarif",
+                         "--min-score", "80"])
+        data = json.loads(out)
+        self.assertEqual(len(data["runs"][0]["results"]), 11)
+        self.assertEqual(
+            data["runs"][0]["results"][0]["locations"][0]
+            ["physicalLocation"]["artifactLocation"]["uri"],
+            "weak/SKILL.md")
+
+    def test_cli_sarif_with_json_key(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--sarif", "--json",
+                         "--min-score", "80"])
+        data = json.loads(out)
+        self.assertIn("sarif", data)
+        self.assertEqual(data["sarif"]["version"], "2.1.0")
+        self.assertEqual(len(data["sarif"]["runs"][0]["results"]), 42)
+        self.assertIn("gate", data)
+
+    def test_cli_sarif_with_annotations_and_summary_under_json(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--sarif",
+                         "--annotations", "--summary", "--json",
+                         "--min-score", "80"])
+        data = json.loads(out)
+        self.assertIn("sarif", data)
+        self.assertIn("annotations", data)
+        self.assertIn("summary", data)
+        self.assertEqual(len(data["annotations"]), 42)
+
+    def test_cli_sarif_without_check_exits_1(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--sarif"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_sarif_with_gate_exits_1(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--sarif"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_sarif_on_self_check_exits_1(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "--sarif"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_sarif_with_annotations_without_json_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--sarif",
+                       "--annotations"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_sarif_with_summary_without_json_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--sarif",
+                       "--summary"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_sarif_fail_exits_1_below_line(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--sarif", "--fail",
+                       "--min-score", "80"])
+        self.assertEqual(cm.exception.code, 1)
+        out = self._run(["skill", "--check", folder, "--sarif", "--fail",
+                         "--min-score", "5"])
+        self.assertEqual(len(json.loads(out)["runs"][0]["results"]), 42)
+
+    def test_cli_sarif_config(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("gate.json",
+                    '{"min_score": 80, "paths": ["skills/"]}')
+        out = self._run(["skill", "--check", "--config", "gate.json",
+                         "--sarif"])
+        data = json.loads(out)
+        self.assertEqual(len(data["runs"][0]["results"]), 42)
+        self.assertFalse(data["runs"][0]["properties"]["passed"])
+
+    # --- workflow + skill + exports ---
+
+    def test_workflow_uploads_sarif(self):
+        from promptsmith.skill_gate import render_workflow
+        text = render_workflow(80, ["skills/"])
+        self.assertIn("promptsmith skill --check skills/ --sarif "
+                      "--min-score 80 > promptsmith-sarif.json", text)
+        self.assertIn("github/codeql-action/upload-sarif@v3", text)
+        self.assertIn("sarif_file: promptsmith-sarif.json", text)
+        self.assertIn("if: always()", text)
+
+    def test_workflow_names_sarif_files_per_path(self):
+        from promptsmith.skill_gate import render_workflow
+        text = render_workflow(80, ["skills/", "more/"])
+        self.assertIn("sarif_file: promptsmith-sarif-0.json", text)
+        self.assertIn("sarif_file: promptsmith-sarif-1.json", text)
+
+    def test_exported_skill_documents_sarif(self):
+        from promptsmith.skills import render_skill
+        self.assertIn("--sarif", render_skill())
+        self.assertIn("code scanning", render_skill())
+
+    def test_sarif_exports(self):
+        import promptsmith
+        for name in ("sarif_for_file", "sarif_for_folder",
+                     "sarif_for_config", "score_skill_tagged"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name)))
+
+
+class TestJunit(unittest.TestCase):
+    """v1.42.0: `skill --check` as a JUnit XML report — one testsuite
+    per skill file, one testcase per rubric part, one <failure> per
+    finding — so CI test viewers show each finding as a failed test
+    case."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _make_folder(self):
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("skills/weak-one/SKILL.md",
+                    TestSkillEnhance.WEAK_SKILL)
+        self._write("skills/stubborn/SKILL.md",
+                    TestSkillBatch.STUBBORN_SKILL)
+        return "skills"
+
+    def _weak_result(self):
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        return check_skill_file("weak/SKILL.md")
+
+    def _parse(self, text):
+        import xml.etree.ElementTree as ET
+        return ET.fromstring(text)
+
+    # --- document shape ---
+
+    def test_junit_document_shape(self):
+        from promptsmith.junit import junit_for_file
+        result = self._weak_result()
+        root = self._parse(junit_for_file(result, "weak/SKILL.md", 80))
+        self.assertEqual(root.tag, "testsuites")
+        self.assertEqual(len(root), 1)
+        suite = root[0]
+        self.assertEqual(suite.tag, "testsuite")
+        self.assertEqual(suite.get("name"), "weak/SKILL.md")
+        self.assertEqual(suite.get("tests"), "6")
+        self.assertEqual(suite.get("errors"), "0")
+        self.assertEqual(suite.get("skipped"), "0")
+        props = {p.get("name"): p.get("value")
+                 for p in suite.find("properties")}
+        self.assertEqual(props,
+                         {"minScore": "80", "score": "15",
+                          "passed": "false"})
+
+    def test_six_testcases_in_rubric_order(self):
+        from promptsmith.junit import junit_for_file
+        result = self._weak_result()
+        root = self._parse(junit_for_file(result, "weak/SKILL.md", 80))
+        cases = root[0].findall("testcase")
+        self.assertEqual(len(cases), 6)
+        self.assertEqual([c.get("name") for c in cases],
+                         ["frontmatter", "instructions", "examples",
+                          "workflow", "references", "constraints"])
+        for case in cases:
+            self.assertEqual(case.get("classname"), "weak/SKILL.md")
+
+    def test_failure_elements_carry_finding_and_type(self):
+        from promptsmith.junit import junit_for_file
+        result = self._weak_result()
+        root = self._parse(junit_for_file(result, "weak/SKILL.md", 80))
+        failures = root[0].findall(".//failure")
+        self.assertEqual(len(failures), 11)
+        self.assertEqual([f.get("type") for f in failures],
+                         [f"promptsmith-{t['part']}" for t in
+                          result["tagged_findings"]])
+        self.assertEqual(failures[0].get("message"),
+                         result["findings"][0])
+        self.assertEqual(failures[0].text, result["findings"][0])
+
+    def test_failures_counts_parts_not_findings(self):
+        from promptsmith.junit import junit_for_file
+        result = self._weak_result()
+        root = self._parse(junit_for_file(result, "weak/SKILL.md", 80))
+        # all six parts fail on the weak skill, but only six testcases
+        # fail — the eleven findings are the failure elements
+        self.assertEqual(root[0].get("failures"), "6")
+        self.assertEqual(len(root[0].findall(".//failure")), 11)
+
+    def test_perfect_skill_is_six_passes(self):
+        from promptsmith.junit import junit_for_file
+        from promptsmith.skill_check import check_skill_file
+        self._tmp_cwd()
+        self._write("good/SKILL.md", TestSkillEnhance.GOOD_SKILL)
+        result = check_skill_file("good/SKILL.md")
+        root = self._parse(junit_for_file(result, "good/SKILL.md", 80))
+        self.assertEqual(root[0].get("failures"), "0")
+        self.assertEqual(root[0].findall(".//failure"), [])
+        props = {p.get("name"): p.get("value")
+                 for p in root[0].find("properties")}
+        self.assertEqual(props["passed"], "true")
+
+    def test_tagged_fallback_uses_weakest_part(self):
+        # a hand-built result without tagged_findings still reports —
+        # every finding under the weakest part, never silently dropped
+        from promptsmith.junit import junit_for_file
+        result = {"file": "x/SKILL.md", "score": 15, "grade": "weak",
+                  "parts": {"frontmatter": 0, "instructions": 25,
+                            "examples": 0, "workflow": 0,
+                            "references": 75, "constraints": 10},
+                  "findings": ["No frontmatter — add one."],
+                  "weakest": "frontmatter"}
+        root = self._parse(junit_for_file(result, "x/SKILL.md", 70))
+        failures = root[0].findall(".//failure")
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0].get("type"),
+                         "promptsmith-frontmatter")
+
+    def test_special_characters_are_escaped(self):
+        from promptsmith.junit import junit_for_file
+        result = {"file": "x/SKILL.md", "score": 15, "grade": "weak",
+                  "parts": {"frontmatter": 0, "instructions": 25,
+                            "examples": 0, "workflow": 0,
+                            "references": 75, "constraints": 10},
+                  "findings": ["Use <tags> & \"quotes\" — fix it."],
+                  "weakest": "frontmatter"}
+        text = junit_for_file(result, "x/SKILL.md", 70)
+        root = self._parse(text)  # still well-formed XML
+        failure = root[0].findall(".//failure")[0]
+        self.assertEqual(failure.get("message"),
+                         "Use <tags> & \"quotes\" — fix it.")
+        self.assertEqual(failure.text,
+                         "Use <tags> & \"quotes\" — fix it.")
+
+    # --- folder ---
+
+    def test_folder_junit_counts(self):
+        from promptsmith.junit import junit_for_folder
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        root = self._parse(junit_for_folder(check_folder(folder), folder,
+                                            80))
+        self.assertEqual(len(root), 3)
+        self.assertEqual({s.get("name") for s in root},
+                         {"skills/py-helper/SKILL.md",
+                          "skills/weak-one/SKILL.md",
+                          "skills/stubborn/SKILL.md"})
+        # weak-one 11 + stubborn 31; the 100/100 skill contributes none
+        self.assertEqual(len(root.findall(".//failure")), 42)
+        # failing testcases: 0 + 6 + 6; tests: 6 per skill
+        self.assertEqual(sum(int(s.get("failures")) for s in root), 12)
+        self.assertEqual(sum(int(s.get("tests")) for s in root), 18)
+
+    def test_folder_passed_property_follows_line(self):
+        from promptsmith.junit import junit_for_folder
+        from promptsmith.skill_check import check_folder
+        self._tmp_cwd()
+        folder = self._make_folder()
+        root = self._parse(junit_for_folder(check_folder(folder), folder,
+                                            5))
+        for suite in root:
+            props = {p.get("name"): p.get("value")
+                     for p in suite.find("properties")}
+            self.assertEqual(props["passed"], "true")
+        # findings still reported — the gate passed, the flaws did not
+        # vanish
+        self.assertEqual(len(root.findall(".//failure")), 42)
+
+    # --- config ---
+
+    def test_config_junit_mixes_folder_and_file(self):
+        from promptsmith.junit import junit_for_config
+        from promptsmith.skill_check import check_folder, check_skill_file
+        from promptsmith.skill_gate import gate_payload
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("solo/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        payloads = [gate_payload(check_folder(folder), 80),
+                    {**check_skill_file("solo/SKILL.md"),
+                     "min_score": 80, "passed": False}]
+        root = self._parse(junit_for_config(
+            payloads, [folder, "solo/SKILL.md"], 80))
+        self.assertEqual(len(root), 4)
+        self.assertEqual(len(root.findall(".//failure")), 42 + 11)
+        self.assertEqual({s.get("name") for s in root},
+                         {"skills/py-helper/SKILL.md",
+                          "skills/weak-one/SKILL.md",
+                          "skills/stubborn/SKILL.md",
+                          "solo/SKILL.md"})
+
+    def test_config_junit_empty(self):
+        from promptsmith.junit import junit_for_config
+        root = self._parse(junit_for_config([], [], 80))
+        self.assertEqual(root.tag, "testsuites")
+        self.assertEqual(len(root), 0)
+
+    # --- CLI ---
+
+    def test_cli_junit_prints_pure_xml(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--junit",
+                         "--min-score", "80"])
+        root = self._parse(out)  # the whole stdout parses — no table
+        self.assertEqual(len(root.findall(".//failure")), 42)
+        self.assertNotIn("Skill check", out)
+
+    def test_cli_junit_single_file(self):
+        self._tmp_cwd()
+        self._write("weak/SKILL.md", TestSkillEnhance.WEAK_SKILL)
+        out = self._run(["skill", "--check", "weak/SKILL.md", "--junit",
+                         "--min-score", "80"])
+        root = self._parse(out)
+        self.assertEqual(len(root.findall(".//failure")), 11)
+        self.assertEqual(root[0].get("name"), "weak/SKILL.md")
+
+    def test_cli_junit_with_json_key(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--junit", "--json",
+                         "--min-score", "80"])
+        data = json.loads(out)
+        self.assertIn("junit", data)
+        root = self._parse(data["junit"])
+        self.assertEqual(len(root.findall(".//failure")), 42)
+        self.assertIn("gate", data)
+
+    def test_cli_junit_with_annotations_summary_and_sarif_under_json(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        out = self._run(["skill", "--check", folder, "--junit", "--sarif",
+                         "--annotations", "--summary", "--json",
+                         "--min-score", "80"])
+        data = json.loads(out)
+        self.assertIn("junit", data)
+        self.assertIn("sarif", data)
+        self.assertIn("annotations", data)
+        self.assertIn("summary", data)
+        self.assertEqual(len(data["annotations"]), 42)
+        self.assertEqual(
+            len(self._parse(data["junit"]).findall(".//failure")), 42)
+        self.assertEqual(len(data["sarif"]["runs"][0]["results"]), 42)
+
+    def test_cli_junit_without_check_exits_1(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--junit"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_junit_with_gate_exits_1(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--junit"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_junit_on_self_check_exits_1(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", "--junit"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_junit_with_annotations_without_json_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--junit",
+                       "--annotations"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_junit_with_summary_without_json_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--junit",
+                       "--summary"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_junit_with_sarif_without_json_exits_1(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--junit", "--sarif"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_junit_fail_exits_1_below_line(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--check", folder, "--junit", "--fail",
+                       "--min-score", "80"])
+        self.assertEqual(cm.exception.code, 1)
+        out = self._run(["skill", "--check", folder, "--junit", "--fail",
+                         "--min-score", "5"])
+        self.assertEqual(
+            len(self._parse(out).findall(".//failure")), 42)
+
+    def test_cli_junit_config(self):
+        self._tmp_cwd()
+        folder = self._make_folder()
+        self._write("gate.json",
+                    '{"min_score": 80, "paths": ["skills/"]}')
+        out = self._run(["skill", "--check", "--config", "gate.json",
+                         "--junit"])
+        root = self._parse(out)
+        self.assertEqual(len(root.findall(".//failure")), 42)
+
+    # --- workflow + skill + exports ---
+
+    def test_workflow_publishes_junit(self):
+        from promptsmith.skill_gate import render_workflow
+        text = render_workflow(80, ["skills/"])
+        self.assertIn("promptsmith skill --check skills/ --junit "
+                      "--min-score 80 > promptsmith-junit.xml", text)
+        self.assertIn("mikepenz/action-junit-report@v6", text)
+        self.assertIn("report_paths: 'promptsmith-junit.xml'", text)
+        self.assertIn("if: always()", text)
+
+    def test_workflow_names_junit_files_per_path(self):
+        from promptsmith.skill_gate import render_workflow
+        text = render_workflow(80, ["skills/", "more/"])
+        self.assertIn("report_paths: 'promptsmith-junit-0.xml'", text)
+        self.assertIn("report_paths: 'promptsmith-junit-1.xml'", text)
+
+    def test_workflow_notes_checks_write_permission(self):
+        from promptsmith.skill_gate import render_workflow
+        text = render_workflow(80, ["skills/"])
+        self.assertIn("checks: write", text)
+
+    def test_exported_skill_documents_junit(self):
+        from promptsmith.skills import render_skill
+        self.assertIn("--junit", render_skill())
+        self.assertIn("test viewers", render_skill())
+
+    def test_junit_exports(self):
+        import promptsmith
+        for name in ("junit_for_file", "junit_for_folder",
+                     "junit_for_config"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name)))
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -5068,7 +5780,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="467">467</strong>', self.page)
+        self.assertIn('<strong data-count="524">524</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

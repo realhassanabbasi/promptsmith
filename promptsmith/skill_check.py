@@ -19,7 +19,7 @@ skills collection in CI before it ships, without rewriting anything.
 import os
 
 from .batch_skill import find_skill_files
-from .skill_enhance import grade as skill_grade, score_skill
+from .skill_enhance import grade as skill_grade, score_skill_tagged
 
 GOOD_LINE = 70
 PARTS = ("frontmatter", "instructions", "examples",
@@ -36,17 +36,22 @@ def check_skill_file(path, folder=None):
 
     `folder` is the folder the file was found under — the result's "file"
     is then the path relative to it, the way the batch report shows it.
-    Returns {"file", "score", "grade", "parts", "findings", "weakest"}.
+    Returns {"file", "score", "grade", "parts", "findings",
+    "tagged_findings", "weakest"}. `tagged_findings` is the same list
+    with each finding tagged by the rubric part that raised it — SARIF
+    needs the tag (one rule per part); the plain "findings" list is
+    unchanged for every other consumer.
     """
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    score, parts, findings = score_skill(
+    score, parts, tagged = score_skill_tagged(
         text, os.path.dirname(os.path.abspath(path)))
+    findings = [t["finding"] for t in tagged]
     relative = (os.path.relpath(path, folder) if folder
                 else os.path.basename(path))
     return {"file": relative, "score": score, "grade": skill_grade(score),
             "parts": parts, "findings": findings,
-            "weakest": weakest_part(parts)}
+            "tagged_findings": tagged, "weakest": weakest_part(parts)}
 
 
 def check_folder(folder, recursive=True):
@@ -110,6 +115,7 @@ def check_folder_payload(summary):
                 "parts": r["parts"],
                 "weakest": r["weakest"],
                 "findings": r["findings"],
+                "tagged_findings": r["tagged_findings"],
             }
             for r in summary["files"]
         ],

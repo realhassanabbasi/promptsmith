@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-467%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-524%20passing-brightgreen?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20browser-black?style=flat-square)](https://realhassanabbasi.github.io/promptsmith/)
 
 **Turn rough prompts into engineered ones.** Paste in *"help me with python"*, get back a structured prompt with a role, context slots, requirements, output format, and guardrails — scored before and after. Works **offline**, with **zero dependencies**.
@@ -44,7 +44,7 @@ Small vague prompts get small vague answers. PromptSmith applies the checklist e
 - **`tokens`** — estimate token count and context-window share for any prompt: `tokens "prompt"` prints ~tokens, words, chars, and % of the model's window used (`--model` to pick the model, `--json` for scripts)
 - **`templates`** — 8 fill-in-the-blank templates (debug code, explain concepts, learn vocabulary, study plans…)
 - **`interactive`** — guided Q&A that builds your prompt with you
-- **`skill`** — generate an installable agent skill (SKILL.md) from the real scoring rubric AND the full score→improve→compare/diff→version loop, so coding agents apply the same workflow themselves. `skill --check` grades that exported skill on the same 6-part rubric `skill-enhance` uses — it scores 100/100, every part full marks — and `skill --enhance` prints or installs the skill-enhancer's rewrite of it (`--fail` exits 1 in CI when the score is below 70, `--json` for dashboards). Pass a folder to `skill --check` and it grades every skill in the folder the same way — one table, folder average, weakest/best — read-only, nothing is rewritten (`--shallow` takes only the folder's own SKILL.md, `--fail` exits 1 when any skill is below 70, `--annotations` prints each finding as a GitHub `::warning`/`::error` line so it shows inline on the pull request, `--summary` prints the same check as Markdown — a score table, the weakest skills and their top findings — ready to paste into a PR body). Pin the pass line in a gate config (`--config skill-gate.json`, `--min-score N`) and `skill --gate` prints the GitHub Actions workflow + pre-commit hook that enforce it
+- **`skill`** — generate an installable agent skill (SKILL.md) from the real scoring rubric AND the full score→improve→compare/diff→version loop, so coding agents apply the same workflow themselves. `skill --check` grades that exported skill on the same 6-part rubric `skill-enhance` uses — it scores 100/100, every part full marks — and `skill --enhance` prints or installs the skill-enhancer's rewrite of it (`--fail` exits 1 in CI when the score is below 70, `--json` for dashboards). Pass a folder to `skill --check` and it grades every skill in the folder the same way — one table, folder average, weakest/best — read-only, nothing is rewritten (`--shallow` takes only the folder's own SKILL.md, `--fail` exits 1 when any skill is below 70, `--annotations` prints each finding as a GitHub `::warning`/`::error` line so it shows inline on the pull request, `--summary` prints the same check as Markdown — a score table, the weakest skills and their top findings — ready to paste into a PR body, `--sarif` prints the same check as a SARIF 2.1.0 report so GitHub code scanning shows each finding on the skill file it belongs to, `--junit` prints the same check as a JUnit XML report so CI test viewers show each finding as a failed test case). Pin the pass line in a gate config (`--config skill-gate.json`, `--min-score N`) and `skill --gate` prints the GitHub Actions workflow + pre-commit hook that enforce it
 - **From-scratch ML** — intent classifier (Multinomial Naive Bayes) trained on 94 labeled prompts across 8 intents, pure stdlib; shaky guesses fall back to a generic role instead of a confident wrong one
 - **Zero dependencies** — only the Python standard library; runs anywhere, even offline
 
@@ -1273,6 +1273,126 @@ nothing to fix. (`--summary` without `--check`, with `--gate`, or on
 the exported self-check exits 1 with a plain message, the same rule
 `--annotations` follows.)
 
+### SARIF report for code scanning
+
+Annotations tell you *where* on the PR and `--summary` tells you
+*what* in the PR body — but neither puts the findings where a
+reviewer triages code quality. `--sarif` prints the same check as a
+SARIF 2.1.0 report: one rule per rubric part (frontmatter,
+instructions, examples, workflow, references, constraints), one
+result per finding, with the level taken from the finding's part
+score — below the pass line is an `error`, below 90 a `warning`,
+the rest a `note`. It works on a file, a folder, or a whole config
+(`--config skill-gate.json --sarif`), and with `--json` the document
+goes in the payload's `"sarif"` key instead of stdout, so dashboards
+still get pure JSON. Upload it and every finding shows as a
+code-scanning alert on the skill file it belongs to. The workflow
+`skill --gate` prints already does this:
+
+```
+      - run: promptsmith skill --check skills/ --sarif --min-score 80 > promptsmith-sarif.json
+        if: always()
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: promptsmith-sarif.json
+```
+
+`--sarif` owns stdout: without `--json` it prints ONLY the SARIF
+document, no grade table — the table would corrupt the file the
+scanner reads. Combine it with `--annotations` or `--summary` only
+under `--json`, where all three live in the payload.
+
+Real output — the first result of the report for the same weak skill,
+checked at a line of 80 (the full document carries 6 rules and 11
+results; the 100/100 skill contributes none):
+
+```json
+{
+  "ruleId": "promptsmith-frontmatter",
+  "level": "error",
+  "message": {
+    "text": "No frontmatter \u2014 the skill will not load in Claude Code. Add a --- block with name + description."
+  },
+  "locations": [
+    {
+      "physicalLocation": {
+        "artifactLocation": {
+          "uri": "skills/weak-one/SKILL.md"
+        }
+      }
+    }
+  ]
+}
+```
+
+No line number is reported on purpose: the rubric's "Vague line N"
+numbers count lines in the skill body (after the frontmatter block),
+not lines in the file, so a line number here would point at the wrong
+line — the finding still lands on the right file, which is the part
+code scanning needs. A skill at 100/100 produces no results.
+(`--sarif` without `--check`, with `--gate`, or on the exported
+self-check exits 1 with a plain message, the same rule
+`--annotations` follows.)
+
+### JUnit XML report for CI test viewers
+
+SARIF puts the findings in code scanning — but no report puts them
+where a CI test viewer shows them, as test cases. `--junit` prints
+the same check as a JUnit XML report: one test suite per skill file
+(named after the file), one test case per rubric part (frontmatter,
+instructions, examples, workflow, references, constraints), one
+`<failure>` per finding on that part's test case — the failure's
+message and text are the finding itself, typed
+`promptsmith-<part>`. It works on a file, a folder, or a whole
+config (`--config skill-gate.json --junit`), and with `--json` the
+document goes in the payload's `"junit"` key instead of stdout, so
+dashboards still get pure JSON. Publish it and every finding shows
+as a failed test in the PR check, with the skill file as the suite
+and the rubric part as the test case. The workflow `skill --gate`
+prints already does this:
+
+```
+      - run: promptsmith skill --check skills/ --junit --min-score 80 > promptsmith-junit.xml
+        if: always()
+      - uses: mikepenz/action-junit-report@v6
+        if: always()
+        with:
+          report_paths: 'promptsmith-junit.xml'
+```
+
+The publish step needs `checks: write` permission on the workflow
+(or `annotate_only: true` for forks and read-only tokens).
+
+`--junit` owns stdout: without `--json` it prints ONLY the XML
+document, no grade table — the table would corrupt the file the
+report action reads. Combine it with `--annotations`, `--summary`
+or `--sarif` only under `--json`, where all of them live in the
+payload.
+
+Real output — the frontmatter test case of the report for the same
+weak skill, checked at a line of 80 (the full document carries 6
+test cases and 11 failures; the 100/100 skill contributes none):
+
+```xml
+<testsuite name="skills/weak-one/SKILL.md" tests="6" failures="6" errors="0" skipped="0">
+  <testcase classname="skills/weak-one/SKILL.md" name="frontmatter">
+    <failure message="No frontmatter — the skill will not load in Claude Code. Add a --- block with name + description." type="promptsmith-frontmatter">No frontmatter — the skill will not load in Claude Code. Add a --- block with name + description.</failure>
+  </testcase>
+```
+
+The suite's `failures` counts the parts that failed (test cases with
+a failure), not the findings — that is the JUnit convention; all
+eleven findings are in the failure elements. No line number is
+reported on purpose: the rubric's "Vague line N" numbers count
+lines in the skill body (after the frontmatter block), not lines in
+the file, so a line number here would point at the wrong line — the
+finding still lands on the right file, which is the part a test
+viewer needs. A skill at 100/100 is a suite of six passes.
+(`--junit` without `--check`, with `--gate`, or on the exported
+self-check exits 1 with a plain message, the same rule
+`--annotations` follows.)
+
 ## Agent skill export
 
 Coding agents (Claude Code, Codex, Cursor) can use PromptSmith's rubric
@@ -1447,12 +1567,14 @@ promptsmith/
 │   ├── skill_gate.py      # `promptsmith skill --check --config` + `--gate` — pin the pass line in a JSON gate config (min_score, paths, shallow), `--min-score` to move it on the CLI, `--gate` prints the GitHub Actions workflow + pre-commit hook that enforce it
 │   ├── annotations.py     # `promptsmith skill --check --annotations` — one GitHub ::warning/::error line per finding (error below the pass line, warning above it, nothing at 100/100); --json puts them in the payload's "annotations" key
 │   ├── summary.py         # `promptsmith skill --check --summary` — the same check as Markdown (verdict, score table weakest-first, below-line skills with top 3 findings); --json puts it in the payload's "summary" key; the `skill --gate` workflow appends it to the run summary
+│   ├── sarif.py           # `promptsmith skill --check --sarif` — the same check as a SARIF 2.1.0 report (one rule per rubric part, one result per finding, level from the part score vs the pass line, no line numbers — see the module docstring); --json puts it in the payload's "sarif" key; the `skill --gate` workflow uploads it with codeql-action/upload-sarif
+│   ├── junit.py           # `promptsmith skill --check --junit` — the same check as a JUnit XML report (one testsuite per skill file, one testcase per rubric part, one <failure> per finding; failures counts parts, not findings — see the module docstring); --json puts it in the payload's "junit" key; the `skill --gate` workflow publishes it with mikepenz/action-junit-report
 │   ├── stats.py           # `promptsmith stats` — project totals across history + library
 │   ├── templates.py       # 8 ready-made templates
 │   └── data/
 │       └── training_prompts.json  # labeled set (94 prompts, 8 intents)
 ├── tests/
-│   └── test_promptsmith.py  # 467 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, annotations, summary)
+│   └── test_promptsmith.py  # 524 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, annotations, summary, sarif, junit)
 ├── docs/
 │   └── index.html         # live interactive showcase (score/enhance/compare in-browser + full 29-command loop)
 ├── examples/

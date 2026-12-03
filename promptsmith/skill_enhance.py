@@ -382,24 +382,50 @@ def _score_constraints(parsed, findings):
     return 10
 
 
+def score_skill_tagged(text, base_dir=None):
+    """Score a skill file, with each finding tagged by the part that
+    raised it: (overall 0-100, parts dict, tagged list).
+
+    `tagged` is a list of {"part", "finding"} dicts in rubric order
+    (frontmatter, instructions, examples, workflow, references,
+    constraints) — the same order `score_skill` returns plain findings
+    in. SARIF needs the tag: one rule per part, one level per part
+    score. Everything else keeps using `score_skill` unchanged.
+    """
+    parsed = parse_skill(text)
+    parts = {}
+    tagged = []
+    scorers = (
+        ("frontmatter",
+         lambda f: _score_frontmatter(parsed, f)),
+        ("instructions",
+         lambda f: _score_instructions(parsed, f)),
+        ("examples",
+         lambda f: _score_examples(parsed, f)),
+        ("workflow",
+         lambda f: _score_workflow(parsed, f)),
+        ("references",
+         lambda f: _score_references(parsed, base_dir, f)),
+        ("constraints",
+         lambda f: _score_constraints(parsed, f)),
+    )
+    for part, scorer in scorers:
+        findings = []
+        parts[part] = scorer(findings)
+        tagged.extend({"part": part, "finding": finding}
+                      for finding in findings)
+    overall = round(sum(parts[p] * PART_WEIGHTS[p] for p in parts) / 100)
+    return overall, parts, tagged
+
+
 def score_skill(text, base_dir=None):
     """Score a skill file: (overall 0-100, parts dict, findings list).
 
     Parts are scored 0-100 each; the overall score is the weighted mean
     (weights in PART_WEIGHTS). Findings name the fix for every weak part.
     """
-    parsed = parse_skill(text)
-    findings = []
-    parts = {
-        "frontmatter": _score_frontmatter(parsed, findings),
-        "instructions": _score_instructions(parsed, findings),
-        "examples": _score_examples(parsed, findings),
-        "workflow": _score_workflow(parsed, findings),
-        "references": _score_references(parsed, base_dir, findings),
-        "constraints": _score_constraints(parsed, findings),
-    }
-    overall = round(sum(parts[p] * PART_WEIGHTS[p] for p in parts) / 100)
-    return overall, parts, findings
+    overall, parts, tagged = score_skill_tagged(text, base_dir)
+    return overall, parts, [t["finding"] for t in tagged]
 
 
 def enhance_skill(text, base_dir=None, name_hint=None):

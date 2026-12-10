@@ -24,6 +24,109 @@ SKILL_NAME = "promptsmith"
 EXAMPLE_ROUGH = "help me write an essay about climate change"
 
 
+def _skill_version():
+    """The tool's own version, stamped into the exported skill's
+    frontmatter — imported lazily because __init__ imports this module
+    before __version__ is defined."""
+    from . import __version__
+
+    return __version__
+
+
+def _split_sections(text):
+    """Split a SKILL.md into {heading: body} on its `## ` headings.
+
+    Text before the first heading is kept under "" so a missing or
+    renamed heading still shows up as a change, not a silent drop.
+    """
+    sections = {"": []}
+    current = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            sections[current] = []
+        else:
+            sections[current].append(line)
+    return {k: "\n".join(v).strip() for k, v in sections.items()}
+
+
+def _without_version_line(text):
+    """The render with its `version:` frontmatter line removed.
+
+    The version stamp is already compared on its own — leaving it in
+    the section text would report every version bump as a phantom
+    change to the pre-heading section.
+    """
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("version:"):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _installed_version(text):
+    """The `version:` line from a skill's frontmatter, or None."""
+    if not text.startswith("---\n"):
+        return None
+    frontmatter = text.split("---", 2)[1]
+    for line in frontmatter.splitlines():
+        if line.startswith("version:"):
+            return line.split(":", 1)[1].strip() or None
+    return None
+
+
+def diff_skill(path, name=SKILL_NAME):
+    """Diff an installed SKILL.md against the fresh export.
+
+    Skills are installed once and go stale as the tool moves on — the
+    version stamp and the section-by-section diff name exactly what
+    changed since the install, so a stale copy is caught before it
+    ships. Returns {"path", "installed_version", "current_version",
+    "drifted", "added", "removed", "changed"} where added/removed/
+    changed are sorted heading lists. Raises FileNotFoundError when
+    the installed file is missing — a missing skill is not "in sync".
+    """
+    with open(path, encoding="utf-8") as f:
+        installed = f.read()
+    fresh = render_skill(name)
+    installed_sections = _split_sections(_without_version_line(installed))
+    fresh_sections = _split_sections(_without_version_line(fresh))
+    added = sorted(h for h in fresh_sections if h not in installed_sections)
+    removed = sorted(h for h in installed_sections if h not in fresh_sections)
+    changed = sorted(
+        h for h in fresh_sections
+        if h in installed_sections and fresh_sections[h] != installed_sections[h]
+    )
+    installed_version = _installed_version(installed)
+    current_version = _skill_version()
+    drifted = bool(
+        added or removed or changed or installed_version != current_version
+    )
+    return {
+        "path": path,
+        "installed_version": installed_version,
+        "current_version": current_version,
+        "drifted": drifted,
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+    }
+
+
+def skill_diff_payload(result):
+    """Machine-readable envelope for a skill-drift result."""
+    return {
+        "path": result["path"],
+        "installed_version": result["installed_version"],
+        "current_version": result["current_version"],
+        "drifted": result["drifted"],
+        "added": result["added"],
+        "removed": result["removed"],
+        "changed": result["changed"],
+    }
+
+
 def _checks_section():
     return (
         "## The 5 checks (20 points each, 100 total)\n\n"
@@ -176,7 +279,12 @@ def _workflow_section():
         "per skill file, one test case per rubric part, each finding "
         "a failure — so CI test viewers show each finding as a failed "
         "test case; the workflow `skill --gate` prints publishes it "
-        "with the mikepenz/action-junit-report step.\n"
+        "with the mikepenz/action-junit-report step. "
+        "And `skill --diff PATH` compares an installed skill against "
+        "the fresh export — added, removed and changed sections, plus "
+        "the version stamp — so a stale install is caught before it "
+        "ships; pass `--fail` and it exits 1 when the installed copy "
+        "drifted, so CI can block on it.\n"
     )
 
 
@@ -201,6 +309,7 @@ def render_skill(name=SKILL_NAME):
     frontmatter = (
         "---\n"
         f"name: {name}\n"
+        f"version: {_skill_version()}\n"
         "description: Score prompts 0-100, then run the improvement loop — "
         "rebuild, prove the gain, version the result — on a 5-check rubric "
         "(clarity, context, specificity, format, guardrails) with "

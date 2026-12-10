@@ -236,6 +236,7 @@ class TestSkill(unittest.TestCase):
         self.assertTrue(md.startswith("---\n"))
         self.assertIn("name: promptsmith", md)
         self.assertIn("description:", md)
+        self.assertIn("version: 1.43.0", md)
 
     def test_covers_all_five_checks(self):
         md = render_skill()
@@ -307,9 +308,9 @@ class TestSkill(unittest.TestCase):
         md = render_skill()
         self.assertIn("improvement loop", md.split("---")[1])
 
-    def test_version_is_1_42_0(self):
+    def test_version_is_1_43_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.42.0")
+        self.assertEqual(promptsmith.__version__, "1.43.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -5758,6 +5759,204 @@ class TestJunit(unittest.TestCase):
             self.assertTrue(callable(getattr(promptsmith, name)))
 
 
+class TestSkillDiff(unittest.TestCase):
+    """v1.43.0: `skill --diff` — an installed SKILL.md against the fresh
+    export, section by section plus the version stamp, so a stale
+    install is caught before it ships."""
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _fresh_path(self):
+        self._tmp_cwd()
+        self._write("installed/SKILL.md", render_skill())
+        return "installed/SKILL.md"
+
+    # --- diff_skill ---
+
+    def test_fresh_install_is_in_sync(self):
+        from promptsmith.skills import diff_skill
+        path = self._fresh_path()
+        result = diff_skill(path)
+        self.assertFalse(result["drifted"])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["installed_version"], "1.43.0")
+        self.assertEqual(result["current_version"], "1.43.0")
+
+    def test_stale_version_drifts(self):
+        from promptsmith.skills import diff_skill
+        path = self._fresh_path()
+        with open(path, encoding="utf-8") as f:
+            stale = f.read().replace("version: 1.43.0", "version: 1.40.0")
+        self._write(path, stale)
+        result = diff_skill(path)
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["installed_version"], "1.40.0")
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(result["changed"], [])
+
+    def test_missing_version_stamp_drifts(self):
+        from promptsmith.skills import diff_skill
+        path = self._fresh_path()
+        with open(path, encoding="utf-8") as f:
+            text = f.read().replace("version: 1.43.0\n", "")
+        self._write(path, text)
+        result = diff_skill(path)
+        self.assertTrue(result["drifted"])
+        self.assertIsNone(result["installed_version"])
+
+    def test_changed_section_is_named(self):
+        from promptsmith.skills import diff_skill
+        path = self._fresh_path()
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        changed = text.replace(
+            "Score any prompt with these before writing the final version:",
+            "Score any prompt with these before writing the final version. "
+            "New line.",
+        )
+        self.assertNotEqual(changed, text)
+        self._write(path, changed)
+        result = diff_skill(path)
+        self.assertTrue(result["drifted"])
+        self.assertEqual(
+            result["changed"],
+            ["The 5 checks (20 points each, 100 total)"])
+
+    def test_removed_section_is_named(self):
+        # "removed" is from the fresh export's point of view: the
+        # installed copy still has a section the export dropped
+        from promptsmith.skills import diff_skill
+        path = self._fresh_path()
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self._write(path, text + "\n## Extra notes\n\nSomething new.\n")
+        result = diff_skill(path)
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["removed"], ["Extra notes"])
+
+    def test_added_section_is_named(self):
+        # "added" is from the fresh export's point of view: the export
+        # gained a section the installed copy is missing
+        from promptsmith.skills import diff_skill
+        path = self._fresh_path()
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        start = text.index("## Rebuild recipe")
+        missing = text[:start].rstrip() + "\n"
+        self._write(path, missing)
+        result = diff_skill(path)
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["added"], ["Rebuild recipe"])
+
+    def test_missing_file_raises(self):
+        from promptsmith.skills import diff_skill
+        self._tmp_cwd()
+        with self.assertRaises(FileNotFoundError):
+            diff_skill("nope/SKILL.md")
+
+    def test_diff_payload_schema(self):
+        from promptsmith.skills import diff_skill, skill_diff_payload
+        path = self._fresh_path()
+        payload = skill_diff_payload(diff_skill(path))
+        self.assertEqual(payload["path"], path)
+        self.assertEqual(payload["installed_version"], "1.43.0")
+        self.assertEqual(payload["current_version"], "1.43.0")
+        self.assertFalse(payload["drifted"])
+        self.assertEqual(payload["added"], [])
+        self.assertEqual(payload["removed"], [])
+        self.assertEqual(payload["changed"], [])
+
+    def test_render_documents_diff(self):
+        self.assertIn("--diff", render_skill())
+        self.assertIn("stale install", render_skill())
+
+    def test_diff_exports(self):
+        import promptsmith
+        for name in ("diff_skill", "skill_diff_payload"):
+            self.assertIn(name, promptsmith.__all__)
+            self.assertTrue(callable(getattr(promptsmith, name)))
+
+    # --- CLI ---
+
+    def test_cli_diff_in_sync_text(self):
+        path = self._fresh_path()
+        out = self._run(["skill", "--diff", path])
+        self.assertIn("In sync", out)
+        self.assertIn("Installed version: 1.43.0", out)
+        self.assertIn("Current version:   1.43.0", out)
+
+    def test_cli_diff_drifted_text_and_fail(self):
+        from promptsmith.cli import main
+        path = self._fresh_path()
+        with open(path, encoding="utf-8") as f:
+            stale = f.read().replace("version: 1.43.0", "version: 1.40.0")
+        self._write(path, stale)
+        out = self._run(["skill", "--diff", path])
+        self.assertIn("Drifted", out)
+        self.assertIn("Installed version: 1.40.0", out)
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()):
+                main(["skill", "--diff", path, "--fail"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_diff_json_schema(self):
+        path = self._fresh_path()
+        data = json.loads(self._run(["skill", "--diff", path, "--json"]))
+        self.assertEqual(data["path"], path)
+        self.assertEqual(data["installed_version"], "1.43.0")
+        self.assertEqual(data["current_version"], "1.43.0")
+        self.assertFalse(data["drifted"])
+        self.assertEqual(data["added"], [])
+        self.assertEqual(data["removed"], [])
+        self.assertEqual(data["changed"], [])
+
+    def test_cli_diff_missing_file_exits_1(self):
+        from promptsmith.cli import main
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    main(["skill", "--diff", "nope/SKILL.md"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_diff_needs_path(self):
+        from promptsmith.cli import main
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    main(["skill", "--diff"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_diff_rejects_check_combo(self):
+        from promptsmith.cli import main
+        path = self._fresh_path()
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    main(["skill", "--diff", path, "--check"])
+        self.assertEqual(cm.exception.code, 1)
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -5780,7 +5979,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="524">524</strong>', self.page)
+        self.assertIn('<strong data-count="540">540</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

@@ -36,8 +36,9 @@ from .skill_gate import (DEFAULT_MIN_SCORE, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
                          render_workflow)
 from .skill_enhance import enhance_skill_file, skill_enhance_payload
-from .skills import (SKILL_NAME, check_skill, enhance_own_skill, render_skill,
-                    skill_check_payload, write_skill)
+from .skills import (SKILL_NAME, check_skill, diff_skill, enhance_own_skill,
+                    render_skill, skill_check_payload, skill_diff_payload,
+                    write_skill)
 from .summary import (summary_for_config, summary_for_file,
                       summary_for_folder)
 from .sarif import sarif_for_config, sarif_for_file, sarif_for_folder
@@ -953,6 +954,22 @@ def cmd_skill(args):
               "--annotations or --summary only under --json, where all "
               "three live in the payload.", file=sys.stderr)
         sys.exit(1)
+    if args.diff:
+        if (args.check or args.gate or args.enhance or args.out
+                or args.annotations or args.summary or args.sarif
+                or args.junit or args.shallow):
+            print("Error: --diff compares an installed skill against "
+                  "the fresh export — it doesn't combine with --check, "
+                  "--gate, --enhance, --out, --annotations, --summary, "
+                  "--sarif, --junit or --shallow.", file=sys.stderr)
+            sys.exit(1)
+        if args.path is None:
+            print("Error: --diff needs the installed skill's path — "
+                  "`promptsmith skill --diff path/to/SKILL.md`.",
+                  file=sys.stderr)
+            sys.exit(1)
+        _cmd_skill_diff(args, args.path)
+        return
     min_score = _resolve_min_score(args, config)
     if args.gate:
         if (args.path is not None or args.check or args.enhance
@@ -1105,6 +1122,49 @@ def _print_file_check(path, result):
         print()
     else:
         print("No findings — the skill passes every part.\n")
+
+
+def _cmd_skill_diff(args, path):
+    """Compare an installed SKILL.md against the fresh export.
+
+    Read-only: nothing is written. A section added, removed or changed,
+    or a version stamp behind the current one, is drift — printed as
+    one line per section, with the installed and current versions up
+    top. --fail exits 1 when the installed copy drifted, so CI can
+    block on a stale install; --json prints the payload instead.
+    """
+    try:
+        result = diff_skill(path)
+    except FileNotFoundError:
+        print(f"Error: no skill file at {path} — pass the installed "
+              "SKILL.md to compare.", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        print(f"Error: cannot read {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(skill_diff_payload(result), indent=2))
+    else:
+        installed = result["installed_version"] or "(no version stamp)"
+        print(f"\n{bold('Skill drift')} — {path}\n")
+        print(f"  Installed version: {installed}")
+        print(f"  Current version:   {result['current_version']}\n")
+        for heading in result["added"]:
+            print(f"  + added section: {heading}")
+        for heading in result["removed"]:
+            print(f"  - removed section: {heading}")
+        for heading in result["changed"]:
+            print(f"  ~ changed section: {heading}")
+        if result["added"] or result["removed"] or result["changed"]:
+            print()
+        if result["drifted"]:
+            print("Drifted — reinstall with `promptsmith skill --out DIR` "
+                  "to bring the installed copy up to date.\n")
+        else:
+            print("In sync — the installed skill matches the fresh "
+                  "export.\n")
+    if result["drifted"] and args.fail:
+        sys.exit(1)
 
 
 def _cmd_skill_check_path(args, path, min_score):
@@ -1706,6 +1766,12 @@ def build_parser():
                         "as a failed test case (redirect stdout to a "
                         ".xml file for the report action; with --json "
                         "it goes in the 'junit' key instead)")
+    k.add_argument("--diff", action="store_true",
+                   help="Compare an installed SKILL.md against the fresh "
+                        "export — added, removed and changed sections "
+                        "plus the version stamp — and report drift "
+                        "(pass the installed file's path; --fail exits "
+                        "1 when it drifted, --json prints the payload)")
     k.set_defaults(func=cmd_skill)
 
     ke = sub.add_parser("skill-enhance", help="Score and rewrite an agent "

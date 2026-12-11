@@ -18,9 +18,16 @@ A gate config is plain JSON — no new syntax to learn:
 70 — the same good line `--fail` has always used). `paths` is the list
 of skill files and folders the config checks when no path is given on
 the command line. `shallow` takes only each folder's own SKILL.md.
+`drift` lists installed copies of the PromptSmith skill the gate also
+keeps fresh — every path is diffed against the fresh export, so a
+stale vendored copy fails the gate the same way a weak skill does:
+
+    {"min_score": 80, "paths": ["skills/"],
+     "drift": ["skills/promptsmith/SKILL.md"]}
 
 Nothing here writes or rewrites a skill — the gate only grades and
-reports. `skill-enhance` is still the command that fixes what it finds.
+reports. `skill-enhance` is still the command that fixes what it finds,
+and `skill --out DIR` is still the fix for a drifted install.
 """
 
 import json
@@ -28,12 +35,13 @@ import json
 from .skill_check import GOOD_LINE
 
 DEFAULT_MIN_SCORE = GOOD_LINE
-CONFIG_KEYS = ("min_score", "paths", "shallow")
+CONFIG_KEYS = ("min_score", "paths", "shallow", "drift")
 
 
 def default_config():
     """The gate config with nothing pinned — the historical defaults."""
-    return {"min_score": DEFAULT_MIN_SCORE, "paths": [], "shallow": False}
+    return {"min_score": DEFAULT_MIN_SCORE, "paths": [], "shallow": False,
+            "drift": []}
 
 
 def load_gate_config(path):
@@ -80,6 +88,13 @@ def load_gate_config(path):
             raise ValueError("gate config shallow must be true or "
                              f"false, not {raw['shallow']!r}")
         config["shallow"] = raw["shallow"]
+    if "drift" in raw:
+        drift = raw["drift"]
+        if (not isinstance(drift, list)
+                or any(not isinstance(p, str) for p in drift)):
+            raise ValueError("gate config drift must be a list of "
+                             f"strings, not {drift!r}")
+        config["drift"] = list(drift)
     return config
 
 
@@ -109,7 +124,82 @@ def gate_payload(summary, min_score):
     return payload
 
 
-def render_workflow(min_score, paths):
+def check_drift(paths):
+    """Diff every installed skill in `paths` against the fresh export.
+
+    One result per path — the `diff_skill` result plus an "error" key
+    (None when the file read fine). A missing or unreadable copy is
+    reported as drifted with its error, never a crash: a vendored copy
+    the gate cannot read is a stale install, not a passing one.
+    """
+    from .skills import diff_skill
+    results = []
+    for path in paths:
+        try:
+            result = diff_skill(path)
+        except FileNotFoundError:
+            from .skills import _skill_version
+            results.append({
+                "path": path,
+                "installed_version": None,
+                "current_version": _skill_version(),
+                "drifted": True,
+                "added": [],
+                "removed": [],
+                "changed": [],
+                "error": f"no skill file at {path}",
+            })
+            continue
+        except OSError as e:
+            from .skills import _skill_version
+            results.append({
+                "path": path,
+                "installed_version": None,
+                "current_version": _skill_version(),
+                "drifted": True,
+                "added": [],
+                "removed": [],
+                "changed": [],
+                "error": f"cannot read {path}: {e}",
+            })
+            continue
+        result["error"] = None
+        results.append(result)
+    return results
+
+
+def drift_summary(results):
+    """The pass/fail verdict for a drift check.
+
+    `drifted` lists the installed copies that differ from the fresh
+    export; `errors` lists the ones that could not be read at all.
+    An empty list passes — there is nothing to fail it.
+    """
+    drifted = [r["path"] for r in results if r["drifted"]]
+    errors = [r["path"] for r in results if r.get("error")]
+    return {
+        "count": len(results),
+        "drifted": drifted,
+        "errors": errors,
+        "passed": not drifted and not errors,
+    }
+
+
+def drift_payload(results):
+    """Machine-readable envelope: the per-path drift results plus the
+    verdict."""
+    from .skills import skill_diff_payload
+    payload = {
+        "results": [skill_diff_payload(r) for r in results],
+        "drift": drift_summary(results),
+    }
+    for entry, result in zip(payload["results"], results):
+        if result.get("error"):
+            entry["error"] = result["error"]
+    return payload
+
+
+def render_workflow(min_score, paths, drift=None):
     """A GitHub Actions workflow that gates a skills folder on push.
 
     Installs PromptSmith from the repo itself and runs the folder check
@@ -128,12 +218,19 @@ def render_workflow(min_score, paths):
     as a failed test case — also `if: always()`, one file per path,
     and that step needs `checks: write` permission on the workflow
     (or `annotate_only: true` for forks and read-only tokens).
+    `drift` is one more step per installed copy: `skill --diff <path>
+    --fail`, so a vendored PromptSmith skill that went stale since its
+    install blocks the PR the same way a weak skill does — the fix is
+    a reinstall (`skill --out DIR`), not a code change.
     """
     if not paths:
         paths = ["skills/"]
+    drift = list(drift) if drift else []
     checks = "\n".join(
         f"      - run: promptsmith skill --check {p} --fail "
         f"--min-score {min_score} --annotations" for p in paths)
+    drift_steps = "\n".join(
+        f"      - run: promptsmith skill --diff {p} --fail" for p in drift)
     summaries = "\n".join(
         f"      - run: promptsmith skill --check {p} --summary "
         f"--min-score {min_score} >> $GITHUB_STEP_SUMMARY\n"
@@ -167,6 +264,14 @@ def render_workflow(min_score, paths):
             f"        with:\n"
             f"          report_paths: '{filename}'")
     junits = "\n".join(junit_steps)
+    drift_comment = (
+        "# --diff checks each vendored PromptSmith skill against the "
+        "fresh\n"
+        "# export, so a stale install blocks the run the same way a "
+        "weak\n"
+        "# skill does.\n" if drift_steps else ""
+    )
+    drift_block = f"{drift_steps}\n" if drift_steps else ""
     return (
         "# Skill gate — generated by `promptsmith skill --gate`.\n"
         "# Copy this file to .github/workflows/skill-gate.yml in the\n"
@@ -200,30 +305,37 @@ def render_workflow(min_score, paths):
         "          python-version: '3.12'\n"
         "      - run: pip install .\n"
         f"{checks}\n"
+        f"{drift_comment}{drift_block}"
         f"{summaries}\n"
         f"{sarifs}\n"
         f"{junits}\n"
     )
 
 
-def render_precommit_hook(min_score, paths):
+def render_precommit_hook(min_score, paths, drift=None):
     """A pre-commit hook that gates the same folders before a commit.
 
     Install with: copy the printed text to .git/hooks/pre-commit and
     `chmod +x` it. It only runs when a SKILL.md is staged, so unrelated
-    commits stay fast.
+    commits stay fast. `drift` adds one `skill --diff <path> --fail`
+    line per installed copy, so a stale vendored skill blocks the
+    commit the same way a weak skill does.
     """
     if not paths:
         paths = ["skills/"]
+    drift = list(drift) if drift else []
     checks = "\n".join(
         f"  promptsmith skill --check {p} --fail "
         f"--min-score {min_score} || exit 1" for p in paths)
+    drift_lines = "\n".join(
+        f"  promptsmith skill --diff {p} --fail || exit 1" for p in drift)
+    body = checks + (f"\n{drift_lines}" if drift_lines else "")
     return (
         "#!/bin/sh\n"
         "# Skill gate — generated by `promptsmith skill --gate`.\n"
         "# Blocks the commit when a staged skill scores below "
         f"{min_score}.\n"
         "if git diff --cached --name-only | grep -q 'SKILL.md$'; then\n"
-        f"{checks}\n"
+        f"{body}\n"
         "fi\n"
     )

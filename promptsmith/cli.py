@@ -32,7 +32,8 @@ from .search import search_library
 from .scorer import grade, score_prompt
 from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
 from .skill_check import check_folder, check_skill_file
-from .skill_gate import (DEFAULT_MIN_SCORE, gate_payload, gate_summary,
+from .skill_gate import (DEFAULT_MIN_SCORE, check_drift, drift_payload,
+                         drift_summary, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
                          render_workflow)
 from .skill_enhance import enhance_skill_file, skill_enhance_payload
@@ -982,8 +983,9 @@ def cmd_skill(args):
                   file=sys.stderr)
             sys.exit(1)
         paths = config["paths"] if config is not None else []
-        print(render_workflow(min_score, paths))
-        print(render_precommit_hook(min_score, paths))
+        drift = config["drift"] if config is not None else []
+        print(render_workflow(min_score, paths, drift))
+        print(render_precommit_hook(min_score, paths, drift))
         return
     if args.path is not None:
         if not args.check:
@@ -998,7 +1000,7 @@ def cmd_skill(args):
             sys.exit(1)
         _cmd_skill_check_path(args, args.path, min_score)
         return
-    if config is not None and config["paths"]:
+    if config is not None and (config["paths"] or config["drift"]):
         _cmd_skill_check_config(args, config, min_score)
         return
     if args.annotations:
@@ -1124,6 +1126,31 @@ def _print_file_check(path, result):
         print("No findings — the skill passes every part.\n")
 
 
+def _print_drift(path, result):
+    """The drift report for one installed skill, shared by --diff and
+    the gate config's drift check."""
+    installed = result["installed_version"] or "(no version stamp)"
+    print(f"\n{bold('Skill drift')} — {path}\n")
+    print(f"  Installed version: {installed}")
+    print(f"  Current version:   {result['current_version']}\n")
+    for heading in result["added"]:
+        print(f"  + added section: {heading}")
+    for heading in result["removed"]:
+        print(f"  - removed section: {heading}")
+    for heading in result["changed"]:
+        print(f"  ~ changed section: {heading}")
+    if result["added"] or result["removed"] or result["changed"]:
+        print()
+    if result.get("error"):
+        print(f"  {result['error']}\n")
+    if result["drifted"]:
+        print("Drifted — reinstall with `promptsmith skill --out DIR` "
+              "to bring the installed copy up to date.\n")
+    else:
+        print("In sync — the installed skill matches the fresh "
+              "export.\n")
+
+
 def _cmd_skill_diff(args, path):
     """Compare an installed SKILL.md against the fresh export.
 
@@ -1145,24 +1172,7 @@ def _cmd_skill_diff(args, path):
     if args.json:
         print(json.dumps(skill_diff_payload(result), indent=2))
     else:
-        installed = result["installed_version"] or "(no version stamp)"
-        print(f"\n{bold('Skill drift')} — {path}\n")
-        print(f"  Installed version: {installed}")
-        print(f"  Current version:   {result['current_version']}\n")
-        for heading in result["added"]:
-            print(f"  + added section: {heading}")
-        for heading in result["removed"]:
-            print(f"  - removed section: {heading}")
-        for heading in result["changed"]:
-            print(f"  ~ changed section: {heading}")
-        if result["added"] or result["removed"] or result["changed"]:
-            print()
-        if result["drifted"]:
-            print("Drifted — reinstall with `promptsmith skill --out DIR` "
-                  "to bring the installed copy up to date.\n")
-        else:
-            print("In sync — the installed skill matches the fresh "
-                  "export.\n")
+        _print_drift(path, result)
     if result["drifted"] and args.fail:
         sys.exit(1)
 
@@ -1277,6 +1287,9 @@ def _cmd_skill_check_config(args, config, min_score):
     Missing paths are reported and skipped, never a crash — a config
     that names a folder that moved should still grade the paths that
     exist. --fail exits 1 when any checked skill is below the line.
+    A config `drift` list is diffed against the fresh export as well —
+    a stale vendored copy fails the gate the same way a weak skill
+    does, and --fail exits 1 on drift too.
     """
     shallow = args.shallow or config["shallow"]
     all_below = []
@@ -1332,11 +1345,22 @@ def _cmd_skill_check_config(args, config, min_score):
               if args.sarif else None)
     junit_report = (junit_for_config(payloads, checked_paths, min_score)
                     if args.junit else None)
+    drift_results = check_drift(config["drift"])
+    drift = drift_summary(drift_results)
+    drift_failed = not drift["passed"]
+    if drift_results:
+        any_checked = True
+        if not args.json and not report_only:
+            for result in drift_results:
+                _print_drift(result["path"], result)
+    passed = not all_below and not drift_failed
     if args.json:
         envelope = {"min_score": min_score,
-                    "passed": not all_below,
+                    "passed": passed,
                     "below": all_below,
                     "checks": payloads}
+        if drift_results:
+            envelope["drift"] = drift_payload(drift_results)
         if args.annotations:
             envelope["annotations"] = lines
         if args.summary:
@@ -1351,14 +1375,18 @@ def _cmd_skill_check_config(args, config, min_score):
     elif junit_report is not None:
         print(junit_report)
     elif any_checked:
+        if drift_failed:
+            print(f"Drifted: {', '.join(drift['drifted'])}")
+            if drift["errors"]:
+                print(f"Unreadable: {', '.join(drift['errors'])}")
         print(f"{bold('Gate verdict:')} "
-              f"{'PASS' if not all_below else 'FAIL'}  "
+              f"{'PASS' if passed else 'FAIL'}  "
               f"(every skill at or above {min_score})\n")
     if lines and not args.json:
         print("\n".join(lines))
     if text and not args.json:
         print(f"\n{text}")
-    if args.fail and all_below:
+    if args.fail and (all_below or drift_failed):
         sys.exit(1)
 
 

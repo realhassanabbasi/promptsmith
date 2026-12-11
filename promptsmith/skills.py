@@ -284,7 +284,13 @@ def _workflow_section():
         "the fresh export — added, removed and changed sections, plus "
         "the version stamp — so a stale install is caught before it "
         "ships; pass `--fail` and it exits 1 when the installed copy "
-        "drifted, so CI can block on it.\n"
+        "drifted, so CI can block on it. A gate config can list "
+        "installed copies under `drift`, and `skill --check --config` "
+        "diffs each one as part of the gate — a stale vendored copy "
+        "fails the gate the same way a weak skill does — and "
+        "`skill --gate` prints the `skill --diff <path> --fail` step "
+        "for each one in the workflow and the pre-commit hook, so the "
+        "drift check runs on every push.\n"
     )
 
 

@@ -290,7 +290,13 @@ def _workflow_section():
         "fails the gate the same way a weak skill does — and "
         "`skill --gate` prints the `skill --diff <path> --fail` step "
         "for each one in the workflow and the pre-commit hook, so the "
-        "drift check runs on every push.\n"
+        "drift check runs on every push. With no config at all, "
+        "`skill --gate` still prints that step for the default "
+        "installed copy (the promptsmith folder under your skills "
+        "folder), so a stale "
+        "vendored skill is caught from the first paste — pin "
+        "`\"drift\": []` in the config, or pass `--no-drift`, to "
+        "opt out.\n"
     )
 
 

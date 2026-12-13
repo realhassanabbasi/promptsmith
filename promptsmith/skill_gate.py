@@ -25,6 +25,14 @@ stale vendored copy fails the gate the same way a weak skill does:
     {"min_score": 80, "paths": ["skills/"],
      "drift": ["skills/promptsmith/SKILL.md"]}
 
+Leave `drift` out and the printed automation still guards the copy
+`skill --out skills/` installs — `skills/promptsmith/SKILL.md` — so
+the drift step is there from the first paste, no config needed. Pin
+`"drift": []` (or pass `--no-drift` to `skill --gate`) to opt out.
+The default lives only in the printed workflow and hook, where it is
+reviewed before it is copied in: `skill --check --config` diffs
+exactly the copies the config lists, never a surprise extra.
+
 Nothing here writes or rewrites a skill — the gate only grades and
 reports. `skill-enhance` is still the command that fixes what it finds,
 and `skill --out DIR` is still the fix for a drifted install.
@@ -36,12 +44,19 @@ from .skill_check import GOOD_LINE
 
 DEFAULT_MIN_SCORE = GOOD_LINE
 CONFIG_KEYS = ("min_score", "paths", "shallow", "drift")
+# Where `skill --out skills/` installs the exported skill — the copy
+# the printed gate automation guards when no drift list is pinned.
+DEFAULT_DRIFT_PATHS = ["skills/promptsmith/SKILL.md"]
 
 
 def default_config():
-    """The gate config with nothing pinned — the historical defaults."""
+    """The gate config with nothing pinned — the historical defaults.
+
+    `drift` is None when unpinned: the printed automation then guards
+    DEFAULT_DRIFT_PATHS, while an explicit [] opts out everywhere.
+    """
     return {"min_score": DEFAULT_MIN_SCORE, "paths": [], "shallow": False,
-            "drift": []}
+            "drift": None}
 
 
 def load_gate_config(path):
@@ -221,11 +236,13 @@ def render_workflow(min_score, paths, drift=None):
     `drift` is one more step per installed copy: `skill --diff <path>
     --fail`, so a vendored PromptSmith skill that went stale since its
     install blocks the PR the same way a weak skill does — the fix is
-    a reinstall (`skill --out DIR`), not a code change.
+    a reinstall (`skill --out DIR`), not a code change. `drift=None`
+    (unpinned) guards DEFAULT_DRIFT_PATHS; an explicit [] prints no
+    drift step at all.
     """
     if not paths:
         paths = ["skills/"]
-    drift = list(drift) if drift else []
+    drift = list(DEFAULT_DRIFT_PATHS) if drift is None else list(drift)
     checks = "\n".join(
         f"      - run: promptsmith skill --check {p} --fail "
         f"--min-score {min_score} --annotations" for p in paths)
@@ -319,11 +336,12 @@ def render_precommit_hook(min_score, paths, drift=None):
     `chmod +x` it. It only runs when a SKILL.md is staged, so unrelated
     commits stay fast. `drift` adds one `skill --diff <path> --fail`
     line per installed copy, so a stale vendored skill blocks the
-    commit the same way a weak skill does.
+    commit the same way a weak skill does. `drift=None` (unpinned)
+    guards DEFAULT_DRIFT_PATHS; an explicit [] prints no drift line.
     """
     if not paths:
         paths = ["skills/"]
-    drift = list(drift) if drift else []
+    drift = list(DEFAULT_DRIFT_PATHS) if drift is None else list(drift)
     checks = "\n".join(
         f"  promptsmith skill --check {p} --fail "
         f"--min-score {min_score} || exit 1" for p in paths)

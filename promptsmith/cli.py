@@ -917,6 +917,11 @@ def cmd_skill(args):
         print("Error: --min-score only works with --check or --gate.",
               file=sys.stderr)
         sys.exit(1)
+    if args.no_drift and not args.gate:
+        print("Error: --no-drift only works with --gate — it drops "
+              "the drift step from the printed workflow and hook.",
+              file=sys.stderr)
+        sys.exit(1)
     if args.annotations and not args.check:
         print("Error: --annotations only works with --check on a file "
               "or folder.", file=sys.stderr)
@@ -983,7 +988,12 @@ def cmd_skill(args):
                   file=sys.stderr)
             sys.exit(1)
         paths = config["paths"] if config is not None else []
-        drift = config["drift"] if config is not None else []
+        # Unpinned drift (no config, or a config without the key)
+        # stays None so the renderers guard the default installed
+        # copy; --no-drift and a pinned "drift": [] both opt out.
+        drift = config["drift"] if config is not None else None
+        if args.no_drift:
+            drift = []
         print(render_workflow(min_score, paths, drift))
         print(render_precommit_hook(min_score, paths, drift))
         return
@@ -1345,7 +1355,7 @@ def _cmd_skill_check_config(args, config, min_score):
               if args.sarif else None)
     junit_report = (junit_for_config(payloads, checked_paths, min_score)
                     if args.junit else None)
-    drift_results = check_drift(config["drift"])
+    drift_results = check_drift(config["drift"] or [])
     drift = drift_summary(drift_results)
     drift_failed = not drift["passed"]
     if drift_results:
@@ -1762,7 +1772,13 @@ def build_parser():
                         "the folders to check from a gate config JSON file")
     k.add_argument("--gate", action="store_true",
                    help="Print the GitHub Actions workflow and pre-commit "
-                        "hook that gate your skills at the pass line")
+                        "hook that gate your skills at the pass line — "
+                        "including a drift step for the installed "
+                        "skills/promptsmith/SKILL.md copy unless the "
+                        "config pins its own drift list")
+    k.add_argument("--no-drift", action="store_true",
+                   help="With --gate: print the workflow and hook "
+                        "without the skill drift step")
     k.add_argument("--annotations", action="store_true",
                    help="With --check on a file or folder: also print "
                         "GitHub Actions annotation lines (::warning / "

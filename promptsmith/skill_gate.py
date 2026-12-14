@@ -39,6 +39,7 @@ and `skill --out DIR` is still the fix for a drifted install.
 """
 
 import json
+import shlex
 
 from .skill_check import GOOD_LINE
 
@@ -244,12 +245,12 @@ def render_workflow(min_score, paths, drift=None):
         paths = ["skills/"]
     drift = list(DEFAULT_DRIFT_PATHS) if drift is None else list(drift)
     checks = "\n".join(
-        f"      - run: promptsmith skill --check {p} --fail "
+        f"      - run: promptsmith skill --check {shlex.quote(p)} --fail "
         f"--min-score {min_score} --annotations" for p in paths)
     drift_steps = "\n".join(
-        f"      - run: promptsmith skill --diff {p} --fail" for p in drift)
+        f"      - run: promptsmith skill --diff {shlex.quote(p)} --fail" for p in drift)
     summaries = "\n".join(
-        f"      - run: promptsmith skill --check {p} --summary "
+        f"      - run: promptsmith skill --check {shlex.quote(p)} --summary "
         f"--min-score {min_score} >> $GITHUB_STEP_SUMMARY\n"
         f"        if: always()" for p in paths)
     sarif_steps = []
@@ -259,7 +260,7 @@ def render_workflow(min_score, paths, drift=None):
         filename = ("promptsmith-sarif.json" if len(paths) == 1
                     else f"promptsmith-sarif-{i}.json")
         sarif_steps.append(
-            f"      - run: promptsmith skill --check {p} --sarif "
+            f"      - run: promptsmith skill --check {shlex.quote(p)} --sarif "
             f"--min-score {min_score} > {filename}\n"
             f"        if: always()\n"
             f"      - uses: github/codeql-action/upload-sarif@v3\n"
@@ -273,7 +274,7 @@ def render_workflow(min_score, paths, drift=None):
         filename = ("promptsmith-junit.xml" if len(paths) == 1
                     else f"promptsmith-junit-{i}.xml")
         junit_steps.append(
-            f"      - run: promptsmith skill --check {p} --junit "
+            f"      - run: promptsmith skill --check {shlex.quote(p)} --junit "
             f"--min-score {min_score} > {filename}\n"
             f"        if: always()\n"
             f"      - uses: mikepenz/action-junit-report@v6\n"
@@ -343,10 +344,10 @@ def render_precommit_hook(min_score, paths, drift=None):
         paths = ["skills/"]
     drift = list(DEFAULT_DRIFT_PATHS) if drift is None else list(drift)
     checks = "\n".join(
-        f"  promptsmith skill --check {p} --fail "
+        f"  promptsmith skill --check {shlex.quote(p)} --fail "
         f"--min-score {min_score} || exit 1" for p in paths)
     drift_lines = "\n".join(
-        f"  promptsmith skill --diff {p} --fail || exit 1" for p in drift)
+        f"  promptsmith skill --diff {shlex.quote(p)} --fail || exit 1" for p in drift)
     body = checks + (f"\n{drift_lines}" if drift_lines else "")
     return (
         "#!/bin/sh\n"

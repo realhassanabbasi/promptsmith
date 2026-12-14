@@ -236,7 +236,7 @@ class TestSkill(unittest.TestCase):
         self.assertTrue(md.startswith("---\n"))
         self.assertIn("name: promptsmith", md)
         self.assertIn("description:", md)
-        self.assertIn("version: 1.45.0", md)
+        self.assertIn("version: 1.46.0", md)
 
     def test_covers_all_five_checks(self):
         md = render_skill()
@@ -310,7 +310,7 @@ class TestSkill(unittest.TestCase):
 
     def test_version_is_1_43_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.45.0")
+        self.assertEqual(promptsmith.__version__, "1.46.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4600,7 +4600,7 @@ class TestSkillGateDrift(unittest.TestCase):
     def _stale_path(self):
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.45.0",
+            stale = f.read().replace("version: 1.46.0",
                                      "version: 1.40.0")
         self._write(path, stale)
         return path
@@ -4889,6 +4889,126 @@ class TestSkillGateDefaultDrift(unittest.TestCase):
     def test_exported_skill_documents_default_drift(self):
         self.assertIn("--no-drift", render_skill())
         self.assertIn("default", render_skill())
+
+
+class TestSkillGateDriftPaths(unittest.TestCase):
+    """v1.46.0: `skill --gate --drift PATH` guards extra installed
+    copies from the CLI, no config needed — extras join the default
+    copy (or the config's pinned list), deduplicated; --drift needs
+    --gate, disagrees with --no-drift, and paths with spaces are
+    shell-quoted in the printed workflow and hook."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_cli_gate_drift_joins_default_copy(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate", "--drift",
+                         "vendor/promptsmith/SKILL.md"])
+        # workflow + hook each guard both copies
+        self.assertEqual(out.count(
+            "skill --diff skills/promptsmith/SKILL.md --fail"), 2)
+        self.assertEqual(out.count(
+            "skill --diff vendor/promptsmith/SKILL.md --fail"), 2)
+
+    def test_cli_gate_drift_is_repeatable_in_order(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate",
+                         "--drift", "b/SKILL.md",
+                         "--drift", "a/SKILL.md"])
+        self.assertLess(out.index("skill --diff b/SKILL.md"),
+                        out.index("skill --diff a/SKILL.md"))
+
+    def test_cli_gate_drift_deduplicates(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate",
+                         "--drift", "skills/promptsmith/SKILL.md",
+                         "--drift", "vendor/SKILL.md",
+                         "--drift", "vendor/SKILL.md"])
+        self.assertEqual(out.count(
+            "skill --diff skills/promptsmith/SKILL.md --fail"), 2)
+        self.assertEqual(out.count(
+            "skill --diff vendor/SKILL.md --fail"), 2)
+
+    def test_cli_gate_drift_appends_to_config_list(self):
+        self._tmp_cwd()
+        self._write("gate.json",
+                    json.dumps({"drift": ["pinned/SKILL.md"]}))
+        out = self._run(["skill", "--gate", "--config", "gate.json",
+                         "--drift", "extra/SKILL.md"])
+        self.assertIn("skill --diff pinned/SKILL.md --fail", out)
+        self.assertIn("skill --diff extra/SKILL.md --fail", out)
+        self.assertNotIn("skills/promptsmith/SKILL.md", out)
+
+    def test_cli_gate_drift_overrides_config_opt_out(self):
+        self._tmp_cwd()
+        self._write("gate.json", json.dumps({"drift": []}))
+        out = self._run(["skill", "--gate", "--config", "gate.json",
+                         "--drift", "extra/SKILL.md"])
+        self.assertIn("skill --diff extra/SKILL.md --fail", out)
+        self.assertNotIn("skills/promptsmith/SKILL.md", out)
+
+    def test_cli_gate_drift_config_without_key_uses_default(self):
+        self._tmp_cwd()
+        self._write("gate.json", json.dumps({"paths": ["skills/"]}))
+        out = self._run(["skill", "--gate", "--config", "gate.json",
+                         "--drift", "extra/SKILL.md"])
+        self.assertIn(
+            "skill --diff skills/promptsmith/SKILL.md --fail", out)
+        self.assertIn("skill --diff extra/SKILL.md --fail", out)
+
+    def test_cli_drift_without_gate_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--drift", "extra/SKILL.md"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_drift_with_no_drift_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--no-drift",
+                       "--drift", "extra/SKILL.md"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_drift_empty_path_exits_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--drift", "  "])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_cli_gate_drift_path_with_spaces_is_quoted(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate", "--drift",
+                         "my skills/promptsmith/SKILL.md"])
+        self.assertEqual(out.count(
+            "skill --diff 'my skills/promptsmith/SKILL.md' --fail"), 2)
+
+    def test_renderers_quote_check_paths_with_spaces(self):
+        from promptsmith.skill_gate import (render_precommit_hook,
+                                            render_workflow)
+        workflow = render_workflow(70, ["my skills/"], [])
+        hook = render_precommit_hook(70, ["my skills/"], [])
+        self.assertIn("skill --check 'my skills/' --fail", workflow)
+        self.assertIn("skill --check 'my skills/' --fail", hook)
+
+    def test_exported_skill_documents_drift_flag(self):
+        self.assertIn("--drift <path>", render_skill())
 
 
 class TestAnnotations(unittest.TestCase):
@@ -6134,14 +6254,14 @@ class TestSkillDiff(unittest.TestCase):
         self.assertEqual(result["added"], [])
         self.assertEqual(result["removed"], [])
         self.assertEqual(result["changed"], [])
-        self.assertEqual(result["installed_version"], "1.45.0")
-        self.assertEqual(result["current_version"], "1.45.0")
+        self.assertEqual(result["installed_version"], "1.46.0")
+        self.assertEqual(result["current_version"], "1.46.0")
 
     def test_stale_version_drifts(self):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.45.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.46.0", "version: 1.40.0")
         self._write(path, stale)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6154,7 +6274,7 @@ class TestSkillDiff(unittest.TestCase):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            text = f.read().replace("version: 1.45.0\n", "")
+            text = f.read().replace("version: 1.46.0\n", "")
         self._write(path, text)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6215,8 +6335,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         payload = skill_diff_payload(diff_skill(path))
         self.assertEqual(payload["path"], path)
-        self.assertEqual(payload["installed_version"], "1.45.0")
-        self.assertEqual(payload["current_version"], "1.45.0")
+        self.assertEqual(payload["installed_version"], "1.46.0")
+        self.assertEqual(payload["current_version"], "1.46.0")
         self.assertFalse(payload["drifted"])
         self.assertEqual(payload["added"], [])
         self.assertEqual(payload["removed"], [])
@@ -6238,14 +6358,14 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         out = self._run(["skill", "--diff", path])
         self.assertIn("In sync", out)
-        self.assertIn("Installed version: 1.45.0", out)
-        self.assertIn("Current version:   1.45.0", out)
+        self.assertIn("Installed version: 1.46.0", out)
+        self.assertIn("Current version:   1.46.0", out)
 
     def test_cli_diff_drifted_text_and_fail(self):
         from promptsmith.cli import main
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.45.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.46.0", "version: 1.40.0")
         self._write(path, stale)
         out = self._run(["skill", "--diff", path])
         self.assertIn("Drifted", out)
@@ -6259,8 +6379,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         data = json.loads(self._run(["skill", "--diff", path, "--json"]))
         self.assertEqual(data["path"], path)
-        self.assertEqual(data["installed_version"], "1.45.0")
-        self.assertEqual(data["current_version"], "1.45.0")
+        self.assertEqual(data["installed_version"], "1.46.0")
+        self.assertEqual(data["current_version"], "1.46.0")
         self.assertFalse(data["drifted"])
         self.assertEqual(data["added"], [])
         self.assertEqual(data["removed"], [])
@@ -6315,7 +6435,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="572">572</strong>', self.page)
+        self.assertIn('<strong data-count="584">584</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

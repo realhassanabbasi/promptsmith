@@ -296,7 +296,9 @@ def _workflow_section():
         "folder), so a stale "
         "vendored skill is caught from the first paste — pin "
         "`\"drift\": []` in the config, or pass `--no-drift`, to "
-        "opt out.\n"
+        "opt out. Guard extra copies without a config by repeating "
+        "`--drift <path>` on `skill --gate` — each one joins the "
+        "default copy in the printed workflow and hook.\n"
     )
 
 

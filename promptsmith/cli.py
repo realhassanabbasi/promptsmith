@@ -32,7 +32,8 @@ from .search import search_library
 from .scorer import grade, score_prompt
 from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
 from .skill_check import check_folder, check_skill_file
-from .skill_gate import (DEFAULT_MIN_SCORE, check_drift, drift_payload,
+from .skill_gate import (DEFAULT_DRIFT_PATHS, DEFAULT_MIN_SCORE,
+                         check_drift, drift_payload,
                          drift_summary, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
                          render_workflow)
@@ -922,6 +923,20 @@ def cmd_skill(args):
               "the drift step from the printed workflow and hook.",
               file=sys.stderr)
         sys.exit(1)
+    if args.drift and not args.gate:
+        print("Error: --drift only works with --gate — it adds an "
+              "installed copy to the drift steps in the printed "
+              "workflow and hook.", file=sys.stderr)
+        sys.exit(1)
+    if args.drift and args.no_drift:
+        print("Error: --drift and --no-drift disagree — --drift adds "
+              "copies to guard, --no-drift guards none.",
+              file=sys.stderr)
+        sys.exit(1)
+    if args.drift and any(not path.strip() for path in args.drift):
+        print("Error: --drift needs a non-empty path.",
+              file=sys.stderr)
+        sys.exit(1)
     if args.annotations and not args.check:
         print("Error: --annotations only works with --check on a file "
               "or folder.", file=sys.stderr)
@@ -994,6 +1009,16 @@ def cmd_skill(args):
         drift = config["drift"] if config is not None else None
         if args.no_drift:
             drift = []
+        if args.drift:
+            # Extra copies pinned from the CLI, no config needed:
+            # they join the default copy (or the config's pinned
+            # list), deduplicated in the order given.
+            base = list(DEFAULT_DRIFT_PATHS) if drift is None \
+                else list(drift)
+            for path in args.drift:
+                if path not in base:
+                    base.append(path)
+            drift = base
         print(render_workflow(min_score, paths, drift))
         print(render_precommit_hook(min_score, paths, drift))
         return
@@ -1776,6 +1801,12 @@ def build_parser():
                         "including a drift step for the installed "
                         "skills/promptsmith/SKILL.md copy unless the "
                         "config pins its own drift list")
+    k.add_argument("--drift", action="append", default=[],
+                   metavar="PATH",
+                   help="With --gate: also guard this installed copy "
+                        "in the printed workflow and hook (repeat "
+                        "for more copies; joins the default copy or "
+                        "the config's drift list, no config needed)")
     k.add_argument("--no-drift", action="store_true",
                    help="With --gate: print the workflow and hook "
                         "without the skill drift step")

@@ -920,13 +920,17 @@ def cmd_skill(args):
         sys.exit(1)
     if args.no_drift and not args.gate:
         print("Error: --no-drift only works with --gate — it drops "
-              "the drift step from the printed workflow and hook.",
+              "the drift step from the printed workflow and hook. "
+              "A local --check diffs only the copies you name with "
+              "--drift, so there is nothing to drop.",
               file=sys.stderr)
         sys.exit(1)
-    if args.drift and not args.gate:
-        print("Error: --drift only works with --gate — it adds an "
-              "installed copy to the drift steps in the printed "
-              "workflow and hook.", file=sys.stderr)
+    if args.drift and not args.gate and not args.check:
+        print("Error: --drift only works with --gate or --check — "
+              "with --gate it adds an installed copy to the drift "
+              "steps in the printed workflow and hook; with --check "
+              "it diffs that copy against the fresh export right now.",
+              file=sys.stderr)
         sys.exit(1)
     if args.drift and args.no_drift:
         print("Error: --drift and --no-drift disagree — --drift adds "
@@ -1035,7 +1039,8 @@ def cmd_skill(args):
             sys.exit(1)
         _cmd_skill_check_path(args, args.path, min_score)
         return
-    if config is not None and (config["paths"] or config["drift"]):
+    if config is not None and (config["paths"] or config["drift"]
+                               or args.drift):
         _cmd_skill_check_config(args, config, min_score)
         return
     if args.annotations:
@@ -1067,9 +1072,16 @@ def cmd_skill(args):
         checked = check_skill()
         if args.enhance:
             enhanced = enhance_own_skill()
+    # --check --drift: diff each named installed copy against the
+    # fresh export right now — the local twin of the drift step
+    # `skill --gate --drift` prints for CI, no config needed.
+    drift_results = check_drift(args.drift) if args.drift else []
+    drift_failed = not drift_summary(drift_results)["passed"]
     if args.check:
         if args.json:
             payload = skill_check_payload(checked)
+            if drift_results:
+                payload["drift"] = drift_payload(drift_results)
             if enhanced is not None:
                 payload["enhanced"] = enhanced["enhanced"]
             print(json.dumps(payload, indent=2))
@@ -1100,7 +1112,10 @@ def cmd_skill(args):
                     for change in enhanced["changes"]:
                         print(f"  • {change}")
                     print()
-        if args.fail and checked["score"] < min_score:
+            for result in drift_results:
+                _print_drift(result["path"], result)
+        if args.fail and (checked["score"] < min_score
+                          or drift_failed):
             sys.exit(1)
     if args.out:
         path = write_skill(args.out, text=(enhanced["enhanced"]
@@ -1224,6 +1239,11 @@ def _cmd_skill_check_path(args, path, min_score):
     if not os.path.exists(path):
         print(f"Error: no such file or folder: {path}", file=sys.stderr)
         sys.exit(1)
+    # Copies named with --drift are diffed against the fresh export
+    # alongside the grading — a stale vendored copy fails the same
+    # way a weak skill does, no gate config needed.
+    drift_results = check_drift(args.drift) if args.drift else []
+    drift_failed = not drift_summary(drift_results)["passed"]
     if os.path.isdir(path):
         summary = check_folder(path, recursive=not args.shallow)
         if not summary["count"]:
@@ -1241,6 +1261,8 @@ def _cmd_skill_check_path(args, path, min_score):
                         if args.junit else None)
         if args.json:
             payload = gate_payload(summary, min_score)
+            if drift_results:
+                payload["drift"] = drift_payload(drift_results)
             if args.annotations:
                 payload["annotations"] = lines
             if args.summary:
@@ -1260,6 +1282,8 @@ def _cmd_skill_check_path(args, path, min_score):
             print(junit_report)
         else:
             _print_folder_check(path, summary, gate)
+            for result in drift_results:
+                _print_drift(result["path"], result)
         if lines and not args.json:
             # With --json the lines live in the payload instead — printing
             # them after the JSON would corrupt stdout for dashboards.
@@ -1268,7 +1292,7 @@ def _cmd_skill_check_path(args, path, min_score):
             # Same rule as annotations: the summary lives in the
             # payload under --json, never after it on stdout.
             print(f"\n{text}")
-        if args.fail and gate["below"]:
+        if args.fail and (gate["below"] or drift_failed):
             sys.exit(1)
         return
     if args.shallow:
@@ -1290,6 +1314,8 @@ def _cmd_skill_check_path(args, path, min_score):
     if args.json:
         payload = {**result, "min_score": min_score,
                    "passed": result["score"] >= min_score}
+        if drift_results:
+            payload["drift"] = drift_payload(drift_results)
         if args.annotations:
             payload["annotations"] = lines
         if args.summary:
@@ -1308,11 +1334,13 @@ def _cmd_skill_check_path(args, path, min_score):
         print(junit_report)
     else:
         _print_file_check(path, result)
+        for drift_result in drift_results:
+            _print_drift(drift_result["path"], drift_result)
     if lines and not args.json:
         print("\n".join(lines))
     if text and not args.json:
         print(f"\n{text}")
-    if args.fail and result["score"] < min_score:
+    if args.fail and (result["score"] < min_score or drift_failed):
         sys.exit(1)
 
 
@@ -1380,7 +1408,15 @@ def _cmd_skill_check_config(args, config, min_score):
               if args.sarif else None)
     junit_report = (junit_for_config(payloads, checked_paths, min_score)
                     if args.junit else None)
-    drift_results = check_drift(config["drift"] or [])
+    # Copies named on the CLI join the config's pinned list (or
+    # stand alone when the config pins none), deduplicated in order
+    # — the same rule `skill --gate --drift` prints into the
+    # workflow, run locally instead.
+    drift_paths = list(config["drift"] or [])
+    for path in args.drift:
+        if path not in drift_paths:
+            drift_paths.append(path)
+    drift_results = check_drift(drift_paths)
     drift = drift_summary(drift_results)
     drift_failed = not drift["passed"]
     if drift_results:
@@ -1806,7 +1842,11 @@ def build_parser():
                    help="With --gate: also guard this installed copy "
                         "in the printed workflow and hook (repeat "
                         "for more copies; joins the default copy or "
-                        "the config's drift list, no config needed)")
+                        "the config's drift list, no config needed). "
+                        "With --check: diff this installed copy "
+                        "against the fresh export right now — a "
+                        "stale copy fails --fail the same way a "
+                        "weak skill does")
     k.add_argument("--no-drift", action="store_true",
                    help="With --gate: print the workflow and hook "
                         "without the skill drift step")

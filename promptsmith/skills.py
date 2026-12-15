@@ -298,7 +298,11 @@ def _workflow_section():
         "`\"drift\": []` in the config, or pass `--no-drift`, to "
         "opt out. Guard extra copies without a config by repeating "
         "`--drift <path>` on `skill --gate` — each one joins the "
-        "default copy in the printed workflow and hook.\n"
+        "default copy in the printed workflow and hook. The same "
+        "flag on `skill --check` diffs each named copy against the "
+        "fresh export right now — a stale copy fails `--fail` the "
+        "same way a weak skill does, so the local check and the "
+        "printed CI gate guard exactly the same copies.\n"
     )
 
 

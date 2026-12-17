@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-596%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-608%20passing-brightgreen?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20browser-black?style=flat-square)](https://realhassanabbasi.github.io/promptsmith/)
 
 **Turn rough prompts into engineered ones.** Paste in *"help me with python"*, get back a structured prompt with a role, context slots, requirements, output format, and guardrails — scored before and after. Works **offline**, with **zero dependencies**.
@@ -44,7 +44,7 @@ Small vague prompts get small vague answers. PromptSmith applies the checklist e
 - **`tokens`** — estimate token count and context-window share for any prompt: `tokens "prompt"` prints ~tokens, words, chars, and % of the model's window used (`--model` to pick the model, `--json` for scripts)
 - **`templates`** — 8 fill-in-the-blank templates (debug code, explain concepts, learn vocabulary, study plans…)
 - **`interactive`** — guided Q&A that builds your prompt with you
-- **`skill`** — generate an installable agent skill (SKILL.md) from the real scoring rubric AND the full score→improve→compare/diff→version loop, so coding agents apply the same workflow themselves. `skill --check` grades that exported skill on the same 6-part rubric `skill-enhance` uses — it scores 100/100, every part full marks — and `skill --enhance` prints or installs the skill-enhancer's rewrite of it (`--fail` exits 1 in CI when the score is below 70, `--json` for dashboards). Pass a folder to `skill --check` and it grades every skill in the folder the same way — one table, folder average, weakest/best — read-only, nothing is rewritten (`--shallow` takes only the folder's own SKILL.md, `--fail` exits 1 when any skill is below 70, `--annotations` prints each finding as a GitHub `::warning`/`::error` line so it shows inline on the pull request, `--summary` prints the same check as Markdown — a score table, the weakest skills and their top findings — ready to paste into a PR body, `--sarif` prints the same check as a SARIF 2.1.0 report so GitHub code scanning shows each finding on the skill file it belongs to, `--junit` prints the same check as a JUnit XML report so CI test viewers show each finding as a failed test case). Pin the pass line in a gate config (`--config skill-gate.json`, `--min-score N`) and `skill --gate` prints the GitHub Actions workflow + pre-commit hook that enforce it. A config can also list installed copies under `drift` — the gate diffs each one against the fresh export, so a stale vendored skill fails the gate the same way a weak one does. With no config at all, `skill --gate` still prints the drift step for the default installed copy (`skills/promptsmith/SKILL.md`), so the guard is there from the first paste; `"drift": []` or `--no-drift` opts out, and repeating `--drift PATH` guards extra copies with no config needed — and the same flag on `skill --check` diffs each named copy against the fresh export right now, so the local check and the printed CI gate guard exactly the same copies. And `skill --diff` compares an installed skill against the fresh export — added, removed and changed sections plus the version stamp — so a stale install is caught before it ships (`--fail` exits 1 when it drifted, `--json` for dashboards).
+- **`skill`** — generate an installable agent skill (SKILL.md) from the real scoring rubric AND the full score→improve→compare/diff→version loop, so coding agents apply the same workflow themselves. `skill --check` grades that exported skill on the same 6-part rubric `skill-enhance` uses — it scores 100/100, every part full marks — and `skill --enhance` prints or installs the skill-enhancer's rewrite of it (`--fail` exits 1 in CI when the score is below 70, `--json` for dashboards). Pass a folder to `skill --check` and it grades every skill in the folder the same way — one table, folder average, weakest/best — read-only, nothing is rewritten (`--shallow` takes only the folder's own SKILL.md, `--fail` exits 1 when any skill is below 70, `--annotations` prints each finding as a GitHub `::warning`/`::error` line so it shows inline on the pull request, `--summary` prints the same check as Markdown — a score table, the weakest skills and their top findings — ready to paste into a PR body, `--sarif` prints the same check as a SARIF 2.1.0 report so GitHub code scanning shows each finding on the skill file it belongs to, `--junit` prints the same check as a JUnit XML report so CI test viewers show each finding as a failed test case). Pin the pass line in a gate config (`--config skill-gate.json`, `--min-score N`) and `skill --gate` prints the GitHub Actions workflow + pre-commit hook that enforce it. A config can also list installed copies under `drift` — the gate diffs each one against the fresh export, so a stale vendored skill fails the gate the same way a weak one does. With no config at all, `skill --gate` still prints the drift step for the default installed copy (`skills/promptsmith/SKILL.md`), so the guard is there from the first paste; `"drift": []` or `--no-drift` opts out, and repeating `--drift PATH` guards extra copies with no config needed — and the same flag on `skill --check` diffs each named copy against the fresh export right now, so the local check and the printed CI gate guard exactly the same copies. And `skill --gate --check` runs that gate locally in one command — config folders graded at the pass line, every guarded copy (default, config, or `--drift`) diffed, `Gate: PASS/FAIL` verdict, exit 1 on a weak skill or a stale or missing copy (`--json` for dashboards) — prove the gate passes before CI does. And `skill --diff` compares an installed skill against the fresh export — added, removed and changed sections plus the version stamp — so a stale install is caught before it ships (`--fail` exits 1 when it drifted, `--json` for dashboards).
 - **From-scratch ML** — intent classifier (Multinomial Naive Bayes) trained on 94 labeled prompts across 8 intents, pure stdlib; shaky guesses fall back to a generic role instead of a confident wrong one
 - **Zero dependencies** — only the Python standard library; runs anywhere, even offline
 
@@ -1231,7 +1231,7 @@ No findings — the exported skill passes every part.
 Skill drift — vendor/SKILL.md
 
   Installed version: 1.40.0
-  Current version:   1.47.0
+  Current version:   1.48.0
 
 Drifted — reinstall with `promptsmith skill --out DIR` to bring the installed copy up to date.
 ```
@@ -1260,7 +1260,7 @@ $ promptsmith skill --check --config skill-gate.json
 Skill drift — skills/promptsmith/SKILL.md
 
   Installed version: 1.40.0
-  Current version:   1.47.0
+  Current version:   1.48.0
 
 Drifted — reinstall with `promptsmith skill --out DIR` to bring the installed copy up to date.
 
@@ -1291,7 +1291,7 @@ $ promptsmith skill --diff skills/stale/SKILL.md
 Skill drift — skills/stale/SKILL.md
 
   Installed version: 1.40.0
-  Current version:   1.47.0
+  Current version:   1.48.0
 
   + added section: Rebuild recipe
 
@@ -1694,7 +1694,7 @@ promptsmith/
 │   └── data/
 │       └── training_prompts.json  # labeled set (94 prompts, 8 intents)
 ├── tests/
-│   └── test_promptsmith.py  # 596 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, skill-gate-drift, skill-gate-default-drift, skill-gate-drift-paths, skill-check-drift-paths, annotations, summary, sarif, junit, skill-diff)
+│   └── test_promptsmith.py  # 608 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, skill-gate-drift, skill-gate-default-drift, skill-gate-drift-paths, skill-check-drift-paths, skill-gate-check, annotations, summary, sarif, junit, skill-diff)
 ├── docs/
 │   └── index.html         # live interactive showcase (score/enhance/compare in-browser + full 29-command loop)
 ├── examples/

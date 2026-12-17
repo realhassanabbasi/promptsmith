@@ -236,7 +236,7 @@ class TestSkill(unittest.TestCase):
         self.assertTrue(md.startswith("---\n"))
         self.assertIn("name: promptsmith", md)
         self.assertIn("description:", md)
-        self.assertIn("version: 1.47.0", md)
+        self.assertIn("version: 1.48.0", md)
 
     def test_covers_all_five_checks(self):
         md = render_skill()
@@ -310,7 +310,7 @@ class TestSkill(unittest.TestCase):
 
     def test_version_is_1_43_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.47.0")
+        self.assertEqual(promptsmith.__version__, "1.48.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4600,7 +4600,7 @@ class TestSkillGateDrift(unittest.TestCase):
     def _stale_path(self):
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.47.0",
+            stale = f.read().replace("version: 1.48.0",
                                      "version: 1.40.0")
         self._write(path, stale)
         return path
@@ -6381,14 +6381,14 @@ class TestSkillDiff(unittest.TestCase):
         self.assertEqual(result["added"], [])
         self.assertEqual(result["removed"], [])
         self.assertEqual(result["changed"], [])
-        self.assertEqual(result["installed_version"], "1.47.0")
-        self.assertEqual(result["current_version"], "1.47.0")
+        self.assertEqual(result["installed_version"], "1.48.0")
+        self.assertEqual(result["current_version"], "1.48.0")
 
     def test_stale_version_drifts(self):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.47.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.48.0", "version: 1.40.0")
         self._write(path, stale)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6401,7 +6401,7 @@ class TestSkillDiff(unittest.TestCase):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            text = f.read().replace("version: 1.47.0\n", "")
+            text = f.read().replace("version: 1.48.0\n", "")
         self._write(path, text)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6462,8 +6462,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         payload = skill_diff_payload(diff_skill(path))
         self.assertEqual(payload["path"], path)
-        self.assertEqual(payload["installed_version"], "1.47.0")
-        self.assertEqual(payload["current_version"], "1.47.0")
+        self.assertEqual(payload["installed_version"], "1.48.0")
+        self.assertEqual(payload["current_version"], "1.48.0")
         self.assertFalse(payload["drifted"])
         self.assertEqual(payload["added"], [])
         self.assertEqual(payload["removed"], [])
@@ -6485,14 +6485,14 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         out = self._run(["skill", "--diff", path])
         self.assertIn("In sync", out)
-        self.assertIn("Installed version: 1.47.0", out)
-        self.assertIn("Current version:   1.47.0", out)
+        self.assertIn("Installed version: 1.48.0", out)
+        self.assertIn("Current version:   1.48.0", out)
 
     def test_cli_diff_drifted_text_and_fail(self):
         from promptsmith.cli import main
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.47.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.48.0", "version: 1.40.0")
         self._write(path, stale)
         out = self._run(["skill", "--diff", path])
         self.assertIn("Drifted", out)
@@ -6506,8 +6506,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         data = json.loads(self._run(["skill", "--diff", path, "--json"]))
         self.assertEqual(data["path"], path)
-        self.assertEqual(data["installed_version"], "1.47.0")
-        self.assertEqual(data["current_version"], "1.47.0")
+        self.assertEqual(data["installed_version"], "1.48.0")
+        self.assertEqual(data["current_version"], "1.48.0")
         self.assertFalse(data["drifted"])
         self.assertEqual(data["added"], [])
         self.assertEqual(data["removed"], [])
@@ -6540,6 +6540,111 @@ class TestSkillDiff(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
 
 
+
+class TestSkillGateCheck(unittest.TestCase):
+    """v1.48.0: `skill --gate --check` runs the printed gate locally
+    in one command — default/config/CLI drift copies diffed, config
+    paths graded, exit 1 on a weak skill or stale/missing copy."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd(); os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _fresh(self, path="skills/promptsmith/SKILL.md"):
+        self._write(path, render_skill()); return path
+
+    def _stale(self, path="vendor/SKILL.md"):
+        self._write(path, "\n".join(render_skill().splitlines()[:20]))
+        return path
+
+    def test_resolve_unpinned_guards_default(self):
+        from promptsmith.skill_gate import (DEFAULT_DRIFT_PATHS,
+                                            resolve_gate_drift)
+        self.assertEqual(resolve_gate_drift(None), DEFAULT_DRIFT_PATHS)
+
+    def test_resolve_pinned_empty_and_no_drift_opt_out(self):
+        from promptsmith.skill_gate import resolve_gate_drift
+        self.assertEqual(resolve_gate_drift([]), [])
+        self.assertEqual(resolve_gate_drift(None, no_drift=True), [])
+
+    def test_resolve_cli_copies_join_and_dedupe(self):
+        from promptsmith.skill_gate import resolve_gate_drift
+        self.assertEqual(
+            resolve_gate_drift(["a.md"], ["b.md", "a.md"]),
+            ["a.md", "b.md"])
+
+    def test_resolve_drift_plus_no_drift_raises(self):
+        from promptsmith.skill_gate import resolve_gate_drift
+        with self.assertRaises(ValueError):
+            resolve_gate_drift(None, ["a.md"], no_drift=True)
+
+    def test_gate_check_fresh_default_passes(self):
+        self._tmp_cwd(); self._fresh()
+        out = self._run(["skill", "--gate", "--check"])
+        self.assertIn("in sync", out); self.assertIn("Gate: PASS", out)
+
+    def test_gate_check_missing_default_fails_exit_1(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--check"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_gate_check_stale_cli_copy_fails(self):
+        self._tmp_cwd(); self._fresh()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--check",
+                       "--drift", self._stale()])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_gate_check_no_drift_passes_empty(self):
+        self._tmp_cwd()
+        out = self._run(["skill", "--gate", "--check", "--no-drift"])
+        self.assertIn("nothing to check", out)
+        self.assertIn("Gate: PASS", out)
+
+    def test_gate_check_json_payload(self):
+        self._tmp_cwd(); self._fresh()
+        payload = json.loads(self._run(
+            ["skill", "--gate", "--check", "--json"]))
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["paths"],
+                         ["skills/promptsmith/SKILL.md"])
+        self.assertEqual(payload["drifted"], [])
+
+    def test_gate_check_config_paths_graded(self):
+        self._tmp_cwd()
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("gate.json", json.dumps(
+            {"paths": ["skills"], "drift": []}))
+        out = self._run(["skill", "--gate", "--check",
+                         "--config", "gate.json"])
+        self.assertIn("Gate verdict:", out); self.assertIn("PASS", out)
+
+    def test_gate_check_rejects_annotations(self):
+        self._tmp_cwd()
+        with self.assertRaises(SystemExit) as cm:
+            self._run(["skill", "--gate", "--check", "--annotations"])
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_exported_skill_documents_gate_check(self):
+        self.assertIn("skill --gate --check", render_skill())
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -6562,7 +6667,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="596">596</strong>', self.page)
+        self.assertIn('<strong data-count="608">608</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

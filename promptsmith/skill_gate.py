@@ -215,6 +215,73 @@ def drift_payload(results):
     return payload
 
 
+def resolve_gate_drift(config_drift=None, cli_drift=(), no_drift=False):
+    """The exact copies the printed gate guards, as one list.
+
+    Unpinned (config_drift=None) guards DEFAULT_DRIFT_PATHS; a pinned
+    list is used as-is (pinned [] opts out); --no-drift guards none;
+    CLI copies join the base, deduplicated in order. This is the one
+    rule both the printed automation and `skill --gate --check` use,
+    so the local run and CI guard exactly the same copies.
+    """
+    if no_drift and cli_drift:
+        raise ValueError("--drift and --no-drift disagree")
+    if no_drift:
+        return []
+    paths = list(DEFAULT_DRIFT_PATHS) if config_drift is None \
+        else list(config_drift)
+    for path in cli_drift:
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
+def check_gate(config_drift=None, cli_drift=(), no_drift=False):
+    """Run the gate's drift half now instead of printing its wiring.
+
+    Diffs every guarded copy against the fresh export; a missing or
+    unreadable copy counts as drifted with its error, never a crash.
+    """
+    paths = resolve_gate_drift(config_drift, cli_drift, no_drift)
+    results = check_drift(paths)
+    return {"paths": paths, "results": results,
+            "summary": drift_summary(results)}
+
+
+def gate_check_payload(check):
+    """Machine-readable envelope for a `skill --gate --check` run."""
+    payload = drift_payload(check["results"])
+    return {"ok": check["summary"]["passed"], "paths": check["paths"],
+            "drifted": check["summary"]["drifted"],
+            "errors": check["summary"]["errors"],
+            "results": payload["results"], "drift": payload["drift"]}
+
+
+def format_gate_check(check):
+    """One line per guarded copy plus the Gate: PASS/FAIL verdict."""
+    if not check["results"]:
+        return ("No installed copies guarded — nothing to check.\n"
+                "Gate: PASS")
+    lines = []
+    for r in check["results"]:
+        if r.get("error"):
+            lines.append(f"  {r['path']}: missing — {r['error']}")
+        elif r["drifted"]:
+            changed = (len(r["added"]) + len(r["removed"])
+                       + len(r["changed"]))
+            lines.append(
+                f"  {r['path']}: drifted "
+                f"(installed {r['installed_version']}, "
+                f"current {r['current_version']}, "
+                f"{changed} section(s) differ)")
+        else:
+            lines.append(f"  {r['path']}: in sync "
+                         f"({r['current_version']})")
+    verdict = "PASS" if check["summary"]["passed"] else "FAIL"
+    lines.append(f"Gate: {verdict}")
+    return "\n".join(lines)
+
+
 def render_workflow(min_score, paths, drift=None):
     """A GitHub Actions workflow that gates a skills folder on push.
 

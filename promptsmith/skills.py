@@ -302,7 +302,11 @@ def _workflow_section():
         "flag on `skill --check` diffs each named copy against the "
         "fresh export right now — a stale copy fails `--fail` the "
         "same way a weak skill does, so the local check and the "
-        "printed CI gate guard exactly the same copies.\n"
+        "printed CI gate guard exactly the same copies. And "
+        "`skill --gate --check` runs that gate locally in one "
+        "command — config folders graded, every guarded copy "
+        "diffed, exit 1 on a weak skill or a stale or missing "
+        "copy — so you can prove the gate passes before CI does.\n"
     )
 
 

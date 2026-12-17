@@ -33,7 +33,9 @@ from .scorer import grade, score_prompt
 from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
 from .skill_check import check_folder, check_skill_file
 from .skill_gate import (DEFAULT_DRIFT_PATHS, DEFAULT_MIN_SCORE,
-                         check_drift, drift_payload,
+                         check_drift, check_gate, drift_payload,
+                         format_gate_check, gate_check_payload,
+                         resolve_gate_drift,
                          drift_summary, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
                          render_workflow)
@@ -997,32 +999,45 @@ def cmd_skill(args):
         return
     min_score = _resolve_min_score(args, config)
     if args.gate:
-        if (args.path is not None or args.check or args.enhance
-                or args.out or args.annotations or args.summary
-                or args.sarif or args.junit):
+        if (args.path is not None or args.enhance or args.out
+                or (args.check and (args.annotations or args.summary
+                                    or args.sarif or args.junit))
+                or (not args.check and (args.annotations or args.summary
+                                        or args.sarif or args.junit))):
             print("Error: --gate prints the CI workflow and pre-commit "
-                  "hook — it doesn't combine with --check, --enhance, "
-                  "--out, --annotations, --summary, --sarif, --junit "
-                  "or a path.",
+                  "hook — it doesn't combine with --enhance, --out, "
+                  "--annotations, --summary, --sarif, --junit or a "
+                  "path. Add --check to run the gate locally instead "
+                  "of printing it.",
                   file=sys.stderr)
             sys.exit(1)
         paths = config["paths"] if config is not None else []
         # Unpinned drift (no config, or a config without the key)
-        # stays None so the renderers guard the default installed
-        # copy; --no-drift and a pinned "drift": [] both opt out.
-        drift = config["drift"] if config is not None else None
-        if args.no_drift:
-            drift = []
-        if args.drift:
-            # Extra copies pinned from the CLI, no config needed:
-            # they join the default copy (or the config's pinned
-            # list), deduplicated in the order given.
-            base = list(DEFAULT_DRIFT_PATHS) if drift is None \
-                else list(drift)
-            for path in args.drift:
-                if path not in base:
-                    base.append(path)
-            drift = base
+        # guards the default installed copy; --no-drift and a
+        # pinned "drift": [] both opt out; CLI copies join the base.
+        drift = resolve_gate_drift(
+            config["drift"] if config is not None else None,
+            args.drift, args.no_drift)
+        if args.check:
+            # Run the gate now, exactly as printed: config paths are
+            # graded at the pass line and every guarded copy diffed;
+            # a weak skill or a stale/missing copy exits 1.
+            if paths:
+                effective = dict(config, drift=drift)
+                args.drift = []
+                args.fail = True
+                _cmd_skill_check_config(args, effective, min_score)
+                return
+            check = check_gate(
+                config["drift"] if config is not None else None,
+                args.drift, args.no_drift)
+            if args.json:
+                print(json.dumps(gate_check_payload(check), indent=2))
+            else:
+                print(format_gate_check(check))
+            if not check["summary"]["passed"]:
+                sys.exit(1)
+            return
         print(render_workflow(min_score, paths, drift))
         print(render_precommit_hook(min_score, paths, drift))
         return
@@ -1834,6 +1849,8 @@ def build_parser():
     k.add_argument("--gate", action="store_true",
                    help="Print the GitHub Actions workflow and pre-commit "
                         "hook that gate your skills at the pass line — "
+                        "or add --check to run that gate locally now, "
+                        "exit 1 on a weak skill or stale copy — "
                         "including a drift step for the installed "
                         "skills/promptsmith/SKILL.md copy unless the "
                         "config pins its own drift list")

@@ -33,12 +33,15 @@ The default lives only in the printed workflow and hook, where it is
 reviewed before it is copied in: `skill --check --config` diffs
 exactly the copies the config lists, never a surprise extra.
 
-Nothing here writes or rewrites a skill — the gate only grades and
-reports. `skill-enhance` is still the command that fixes what it finds,
-and `skill --out DIR` is still the fix for a drifted install.
+Grading and checking never write. The one exception is explicit:
+`skill --gate --check --fix` re-exports every stale or missing guarded
+copy in place, then re-runs the gate so the verdict describes the
+state after the fix. `skill-enhance` is still the command that fixes
+a weak skill's content.
 """
 
 import json
+import os
 import shlex
 
 from .skill_check import GOOD_LINE
@@ -248,13 +251,75 @@ def check_gate(config_drift=None, cli_drift=(), no_drift=False):
             "summary": drift_summary(results)}
 
 
+def fix_drift(paths):
+    """Re-export every stale or missing copy in `paths`, in place.
+
+    In-sync copies are untouched (mtime included). Parents are
+    created for a missing copy. A copy that cannot be written — a
+    folder where a file belongs, a read-only path — lands in
+    `fix_errors`, never a crash. Returns (fixed, fix_errors).
+    """
+    from .skills import render_skill
+    fixed, fix_errors = [], []
+    for result in check_drift(paths):
+        if not result["drifted"]:
+            continue
+        path = result["path"]
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(render_skill())
+        except OSError as e:
+            fix_errors.append({"path": path, "error": str(e)})
+            continue
+        fixed.append(path)
+    return fixed, fix_errors
+
+
+def fix_gate(config_drift=None, cli_drift=(), no_drift=False):
+    """Fix the gate's guarded copies, then re-run the gate.
+
+    The returned check describes the state AFTER the fix, plus
+    `fixed` (copies re-exported) and `fix_errors` (copies that
+    could not be written, still drifted in the verdict).
+    """
+    paths = resolve_gate_drift(config_drift, cli_drift, no_drift)
+    fixed, fix_errors = fix_drift(paths)
+    check = check_gate(config_drift, cli_drift, no_drift)
+    check["fixed"] = fixed
+    check["fix_errors"] = fix_errors
+    return check
+
+
 def gate_check_payload(check):
     """Machine-readable envelope for a `skill --gate --check` run."""
     payload = drift_payload(check["results"])
-    return {"ok": check["summary"]["passed"], "paths": check["paths"],
-            "drifted": check["summary"]["drifted"],
-            "errors": check["summary"]["errors"],
-            "results": payload["results"], "drift": payload["drift"]}
+    envelope = {"ok": check["summary"]["passed"],
+                "paths": check["paths"],
+                "drifted": check["summary"]["drifted"],
+                "errors": check["summary"]["errors"],
+                "results": payload["results"],
+                "drift": payload["drift"]}
+    if "fixed" in check:
+        envelope["fixed"] = check["fixed"]
+        envelope["fix_errors"] = check["fix_errors"]
+    return envelope
+
+
+def format_gate_fix(check):
+    """What --fix repaired (or could not), then the gate verdict."""
+    lines = []
+    for path in check.get("fixed", []):
+        lines.append(f"  {path}: re-exported (was stale or missing)")
+    for entry in check.get("fix_errors", []):
+        lines.append(f"  {entry['path']}: could not fix — "
+                     f"{entry['error']}")
+    if lines:
+        lines.append(format_gate_check(check))
+        return "\n".join(lines)
+    return format_gate_check(check)
 
 
 def format_gate_check(check):

@@ -34,7 +34,8 @@ from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
 from .skill_check import check_folder, check_skill_file
 from .skill_gate import (DEFAULT_DRIFT_PATHS, DEFAULT_MIN_SCORE,
                          check_drift, check_gate, drift_payload,
-                         format_gate_check, gate_check_payload,
+                         fix_drift, fix_gate, format_gate_check,
+                         format_gate_fix, gate_check_payload,
                          resolve_gate_drift,
                          drift_summary, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
@@ -920,6 +921,12 @@ def cmd_skill(args):
         print("Error: --min-score only works with --check or --gate.",
               file=sys.stderr)
         sys.exit(1)
+    if getattr(args, "fix", False) and not (args.gate and args.check):
+        print("Error: --fix only works with --gate --check — it "
+              "re-exports stale or missing guarded copies in place, "
+              "then re-runs the gate. Plain --check stays read-only.",
+              file=sys.stderr)
+        sys.exit(1)
     if args.no_drift and not args.gate:
         print("Error: --no-drift only works with --gate — it drops "
               "the drift step from the printed workflow and hook. "
@@ -1028,11 +1035,18 @@ def cmd_skill(args):
                 args.fail = True
                 _cmd_skill_check_config(args, effective, min_score)
                 return
-            check = check_gate(
-                config["drift"] if config is not None else None,
-                args.drift, args.no_drift)
+            if getattr(args, "fix", False):
+                check = fix_gate(
+                    config["drift"] if config is not None else None,
+                    args.drift, args.no_drift)
+            else:
+                check = check_gate(
+                    config["drift"] if config is not None else None,
+                    args.drift, args.no_drift)
             if args.json:
                 print(json.dumps(gate_check_payload(check), indent=2))
+            elif getattr(args, "fix", False):
+                print(format_gate_fix(check))
             else:
                 print(format_gate_check(check))
             if not check["summary"]["passed"]:
@@ -1369,6 +1383,16 @@ def _cmd_skill_check_config(args, config, min_score):
     a stale vendored copy fails the gate the same way a weak skill
     does, and --fail exits 1 on drift too.
     """
+    # --gate --check --fix: repair guarded copies BEFORE grading,
+    # so a config folder containing the vendored copy grades the
+    # fresh export, not the stale one it just replaced.
+    fixed, fix_errors = [], []
+    if getattr(args, "fix", False):
+        _fix_paths = list(config["drift"] or [])
+        for _p in args.drift:
+            if _p not in _fix_paths:
+                _fix_paths.append(_p)
+        fixed, fix_errors = fix_drift(_fix_paths)
     shallow = args.shallow or config["shallow"]
     all_below = []
     payloads = []
@@ -1447,6 +1471,9 @@ def _cmd_skill_check_config(args, config, min_score):
                     "checks": payloads}
         if drift_results:
             envelope["drift"] = drift_payload(drift_results)
+        if getattr(args, "fix", False):
+            envelope["fixed"] = fixed
+            envelope["fix_errors"] = fix_errors
         if args.annotations:
             envelope["annotations"] = lines
         if args.summary:
@@ -1460,7 +1487,12 @@ def _cmd_skill_check_config(args, config, min_score):
         print(json.dumps(report, indent=2))
     elif junit_report is not None:
         print(junit_report)
-    elif any_checked:
+    elif any_checked or fixed or fix_errors:
+        for path in fixed:
+            print(f"  {path}: re-exported (was stale or missing)")
+        for entry in fix_errors:
+            print(f"  {entry['path']}: could not fix — "
+                  f"{entry['error']}")
         if drift_failed:
             print(f"Drifted: {', '.join(drift['drifted'])}")
             if drift["errors"]:
@@ -1867,6 +1899,11 @@ def build_parser():
     k.add_argument("--no-drift", action="store_true",
                    help="With --gate: print the workflow and hook "
                         "without the skill drift step")
+    k.add_argument("--fix", action="store_true",
+                   help="With --gate --check: re-export every stale "
+                        "or missing guarded copy in place, then "
+                        "re-run the gate — the verdict describes "
+                        "the state after the fix")
     k.add_argument("--annotations", action="store_true",
                    help="With --check on a file or folder: also print "
                         "GitHub Actions annotation lines (::warning / "

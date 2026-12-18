@@ -306,7 +306,10 @@ def _workflow_section():
         "`skill --gate --check` runs that gate locally in one "
         "command — config folders graded, every guarded copy "
         "diffed, exit 1 on a weak skill or a stale or missing "
-        "copy — so you can prove the gate passes before CI does.\n"
+        "copy — so you can prove the gate passes before CI does. "
+        "Add `--fix` and it re-exports every stale or missing "
+        "guarded copy in place, then re-runs the gate, so the "
+        "verdict describes the state after the repair.\n"
     )
 
 

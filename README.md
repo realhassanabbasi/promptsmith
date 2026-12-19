@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-620%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-632%20passing-brightgreen?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20browser-black?style=flat-square)](https://realhassanabbasi.github.io/promptsmith/)
 
 **Turn rough prompts into engineered ones.** Paste in *"help me with python"*, get back a structured prompt with a role, context slots, requirements, output format, and guardrails — scored before and after. Works **offline**, with **zero dependencies**.
@@ -1231,7 +1231,7 @@ No findings — the exported skill passes every part.
 Skill drift — vendor/SKILL.md
 
   Installed version: 1.40.0
-  Current version:   1.49.0
+  Current version:   1.50.0
 
 Drifted — reinstall with `promptsmith skill --out DIR` to bring the installed copy up to date.
 ```
@@ -1260,7 +1260,7 @@ $ promptsmith skill --check --config skill-gate.json
 Skill drift — skills/promptsmith/SKILL.md
 
   Installed version: 1.40.0
-  Current version:   1.49.0
+  Current version:   1.50.0
 
 Drifted — reinstall with `promptsmith skill --out DIR` to bring the installed copy up to date.
 
@@ -1280,19 +1280,26 @@ Or run the whole printed gate locally in one command —
 guarded copy (default, config, or `--drift`), with a
 `Gate: PASS/FAIL` verdict and exit 1 on a weak skill or a stale or
 missing copy. Add `--fix` and stale or missing copies are
-re-exported in place first, then the gate re-runs — real output, a
-vendored copy left behind:
+re-exported in place first, then the gate re-runs — and add
+`--dry-run` to preview that repair before it touches disk. Real
+output, a vendored copy left behind:
 
 ```
+$ promptsmith skill --gate --check --fix --dry-run
+  skills/promptsmith/SKILL.md: would re-export (was stale or missing)
+Dry run — nothing written. Re-run without --dry-run to apply the fix.
+  skills/promptsmith/SKILL.md: drifted (installed 1.49.0, current 1.50.0, 1 section(s) differ)
+Gate: FAIL
 $ promptsmith skill --gate --check --fix
   skills/promptsmith/SKILL.md: re-exported (was stale or missing)
-  skills/promptsmith/SKILL.md: in sync (1.49.0)
+  skills/promptsmith/SKILL.md: in sync (1.50.0)
 Gate: PASS
 ```
 
 In-sync copies are untouched, a copy that cannot be written is
 named in `fix_errors` instead of crashing, and plain `--check`
-stays read-only — `--fix` only works with `--gate --check`.
+stays read-only — `--fix` only works with `--gate --check`, and
+`--dry-run` only previews that fix.
 
 ### Skill drift check
 
@@ -1310,7 +1317,7 @@ $ promptsmith skill --diff skills/stale/SKILL.md
 Skill drift — skills/stale/SKILL.md
 
   Installed version: 1.40.0
-  Current version:   1.49.0
+  Current version:   1.50.0
 
   + added section: Rebuild recipe
 
@@ -1713,7 +1720,7 @@ promptsmith/
 │   └── data/
 │       └── training_prompts.json  # labeled set (94 prompts, 8 intents)
 ├── tests/
-│   └── test_promptsmith.py  # 620 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, skill-gate-drift, skill-gate-default-drift, skill-gate-drift-paths, skill-check-drift-paths, skill-gate-check, skill-gate-fix, annotations, summary, sarif, junit, skill-diff)
+│   └── test_promptsmith.py  # 632 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, skill-gate-drift, skill-gate-default-drift, skill-gate-drift-paths, skill-check-drift-paths, skill-gate-check, skill-gate-fix, skill-gate-dry-run, annotations, summary, sarif, junit, skill-diff)
 ├── docs/
 │   └── index.html         # live interactive showcase (score/enhance/compare in-browser + full 29-command loop)
 ├── examples/

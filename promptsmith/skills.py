@@ -309,7 +309,9 @@ def _workflow_section():
         "copy — so you can prove the gate passes before CI does. "
         "Add `--fix` and it re-exports every stale or missing "
         "guarded copy in place, then re-runs the gate, so the "
-        "verdict describes the state after the repair.\n"
+        "verdict describes the state after the repair — and add "
+        "`--dry-run` to preview that repair first: every copy "
+        "`--fix` would re-export is named, nothing is written.\n"
     )
 
 

@@ -36,8 +36,10 @@ exactly the copies the config lists, never a surprise extra.
 Grading and checking never write. The one exception is explicit:
 `skill --gate --check --fix` re-exports every stale or missing guarded
 copy in place, then re-runs the gate so the verdict describes the
-state after the fix. `skill-enhance` is still the command that fixes
-a weak skill's content.
+state after the fix. Add `--dry-run` to preview that repair first —
+every copy `--fix` would re-export is named, nothing is written, and
+the verdict still describes the state as it stands. `skill-enhance`
+is still the command that fixes a weak skill's content.
 """
 
 import json
@@ -305,7 +307,36 @@ def gate_check_payload(check):
     if "fixed" in check:
         envelope["fixed"] = check["fixed"]
         envelope["fix_errors"] = check["fix_errors"]
+    if "would_fix" in check:
+        envelope["would_fix"] = check["would_fix"]
+        envelope["dry_run"] = True
     return envelope
+
+
+def preview_fix_gate(config_drift=None, cli_drift=(), no_drift=False):
+    """What --fix would repair, without writing a byte.
+
+    The check describes the state as it stands — a stale or missing
+    copy still fails the gate — plus `would_fix`, the exact copies
+    `--fix` would re-export, so the repair can be reviewed (or a CI
+    job can report it) before anything on disk changes.
+    """
+    check = check_gate(config_drift, cli_drift, no_drift)
+    check["would_fix"] = [r["path"] for r in check["results"]
+                          if r["drifted"]]
+    check["dry_run"] = True
+    return check
+
+
+def format_gate_preview(check):
+    """What --fix would repair, then the gate verdict as it stands."""
+    lines = [f"  {path}: would re-export (was stale or missing)"
+             for path in check.get("would_fix", [])]
+    if lines:
+        lines.append("Dry run — nothing written. Re-run without "
+                     "--dry-run to apply the fix.")
+    lines.append(format_gate_check(check))
+    return "\n".join(lines)
 
 
 def format_gate_fix(check):

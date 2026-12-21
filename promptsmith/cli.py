@@ -34,7 +34,7 @@ from .batch_skill import batch_skill_payload, enhance_folder, find_skill_files
 from .skill_check import check_folder, check_skill_file
 from .skill_gate import (DEFAULT_DRIFT_PATHS, DEFAULT_MIN_SCORE,
                          check_drift, check_gate, drift_payload,
-                         fix_drift, fix_gate, format_gate_check,
+                         fix_drift_detailed, fix_gate, format_gate_check,
                          format_gate_fix, format_gate_preview,
                          gate_check_payload, preview_fix_gate,
                          resolve_gate_drift,
@@ -936,6 +936,17 @@ def cmd_skill(args):
               "--fix would re-export, and writes nothing.",
               file=sys.stderr)
         sys.exit(1)
+    if getattr(args, "backup", False) and not (
+            args.gate and args.check
+            and getattr(args, "fix", False)):
+        print("Error: --backup only works with --gate --check "
+              "--fix — it keeps each existing copy --fix "
+              "overwrites beside it as <path>.bak, so a "
+              "hand-edited vendored copy is never lost to the "
+              "repair. With --dry-run it previews those backups "
+              "and writes nothing.",
+              file=sys.stderr)
+        sys.exit(1)
     if args.no_drift and not args.gate:
         print("Error: --no-drift only works with --gate — it drops "
               "the drift step from the printed workflow and hook. "
@@ -1048,11 +1059,13 @@ def cmd_skill(args):
                     args, "dry_run", False):
                 check = preview_fix_gate(
                     config["drift"] if config is not None else None,
-                    args.drift, args.no_drift)
+                    args.drift, args.no_drift,
+                    backup=getattr(args, "backup", False))
             elif getattr(args, "fix", False):
                 check = fix_gate(
                     config["drift"] if config is not None else None,
-                    args.drift, args.no_drift)
+                    args.drift, args.no_drift,
+                    backup=getattr(args, "backup", False))
             else:
                 check = check_gate(
                     config["drift"] if config is not None else None,
@@ -1403,6 +1416,7 @@ def _cmd_skill_check_config(args, config, min_score):
     # so a config folder containing the vendored copy grades the
     # fresh export, not the stale one it just replaced.
     fixed, fix_errors, would_fix = [], [], []
+    backups, would_backup = [], []
     if getattr(args, "fix", False):
         _fix_paths = list(config["drift"] or [])
         for _p in args.drift:
@@ -1413,8 +1427,13 @@ def _cmd_skill_check_config(args, config, min_score):
             # write nothing, grade the state as it stands.
             would_fix = [r["path"] for r in check_drift(_fix_paths)
                          if r["drifted"]]
+            if getattr(args, "backup", False):
+                would_backup = [p + ".bak" for p in would_fix
+                                if os.path.isfile(p)]
         else:
-            fixed, fix_errors = fix_drift(_fix_paths)
+            fixed, fix_errors, backups = fix_drift_detailed(
+                _fix_paths,
+                backup=getattr(args, "backup", False))
     shallow = args.shallow or config["shallow"]
     all_below = []
     payloads = []
@@ -1497,9 +1516,13 @@ def _cmd_skill_check_config(args, config, min_score):
                 args, "dry_run", False):
             envelope["would_fix"] = would_fix
             envelope["dry_run"] = True
+            if getattr(args, "backup", False):
+                envelope["would_backup"] = would_backup
         elif getattr(args, "fix", False):
             envelope["fixed"] = fixed
             envelope["fix_errors"] = fix_errors
+            if getattr(args, "backup", False):
+                envelope["backups"] = backups
         if args.annotations:
             envelope["annotations"] = lines
         if args.summary:
@@ -1517,11 +1540,15 @@ def _cmd_skill_check_config(args, config, min_score):
         for path in would_fix:
             print(f"  {path}: would re-export "
                   f"(was stale or missing)")
+        for path in would_backup:
+            print(f"  {path}: would keep the previous copy here")
         if would_fix:
             print("Dry run — nothing written. Re-run without "
                   "--dry-run to apply the fix.")
         for path in fixed:
             print(f"  {path}: re-exported (was stale or missing)")
+        for path in backups:
+            print(f"  {path}: previous copy kept here")
         for entry in fix_errors:
             print(f"  {entry['path']}: could not fix — "
                   f"{entry['error']}")
@@ -1941,6 +1968,13 @@ def build_parser():
                         "repair — name every copy --fix would "
                         "re-export, write nothing, and report the "
                         "gate verdict as it stands")
+    k.add_argument("--backup", action="store_true",
+                   help="With --gate --check --fix: keep each "
+                        "existing copy --fix overwrites beside it "
+                        "as <path>.bak first, so a hand-edited "
+                        "vendored copy is never lost to the repair "
+                        "(with --dry-run: preview the backups, "
+                        "write nothing)")
     k.add_argument("--annotations", action="store_true",
                    help="With --check on a file or folder: also print "
                         "GitHub Actions annotation lines (::warning / "

@@ -236,7 +236,7 @@ class TestSkill(unittest.TestCase):
         self.assertTrue(md.startswith("---\n"))
         self.assertIn("name: promptsmith", md)
         self.assertIn("description:", md)
-        self.assertIn("version: 1.50.0", md)
+        self.assertIn("version: 1.51.0", md)
 
     def test_covers_all_five_checks(self):
         md = render_skill()
@@ -310,7 +310,7 @@ class TestSkill(unittest.TestCase):
 
     def test_version_is_1_43_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.50.0")
+        self.assertEqual(promptsmith.__version__, "1.51.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4600,7 +4600,7 @@ class TestSkillGateDrift(unittest.TestCase):
     def _stale_path(self):
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.50.0",
+            stale = f.read().replace("version: 1.51.0",
                                      "version: 1.40.0")
         self._write(path, stale)
         return path
@@ -6381,14 +6381,14 @@ class TestSkillDiff(unittest.TestCase):
         self.assertEqual(result["added"], [])
         self.assertEqual(result["removed"], [])
         self.assertEqual(result["changed"], [])
-        self.assertEqual(result["installed_version"], "1.50.0")
-        self.assertEqual(result["current_version"], "1.50.0")
+        self.assertEqual(result["installed_version"], "1.51.0")
+        self.assertEqual(result["current_version"], "1.51.0")
 
     def test_stale_version_drifts(self):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.50.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.51.0", "version: 1.40.0")
         self._write(path, stale)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6401,7 +6401,7 @@ class TestSkillDiff(unittest.TestCase):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            text = f.read().replace("version: 1.50.0\n", "")
+            text = f.read().replace("version: 1.51.0\n", "")
         self._write(path, text)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6462,8 +6462,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         payload = skill_diff_payload(diff_skill(path))
         self.assertEqual(payload["path"], path)
-        self.assertEqual(payload["installed_version"], "1.50.0")
-        self.assertEqual(payload["current_version"], "1.50.0")
+        self.assertEqual(payload["installed_version"], "1.51.0")
+        self.assertEqual(payload["current_version"], "1.51.0")
         self.assertFalse(payload["drifted"])
         self.assertEqual(payload["added"], [])
         self.assertEqual(payload["removed"], [])
@@ -6485,14 +6485,14 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         out = self._run(["skill", "--diff", path])
         self.assertIn("In sync", out)
-        self.assertIn("Installed version: 1.50.0", out)
-        self.assertIn("Current version:   1.50.0", out)
+        self.assertIn("Installed version: 1.51.0", out)
+        self.assertIn("Current version:   1.51.0", out)
 
     def test_cli_diff_drifted_text_and_fail(self):
         from promptsmith.cli import main
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.50.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.51.0", "version: 1.40.0")
         self._write(path, stale)
         out = self._run(["skill", "--diff", path])
         self.assertIn("Drifted", out)
@@ -6506,8 +6506,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         data = json.loads(self._run(["skill", "--diff", path, "--json"]))
         self.assertEqual(data["path"], path)
-        self.assertEqual(data["installed_version"], "1.50.0")
-        self.assertEqual(data["current_version"], "1.50.0")
+        self.assertEqual(data["installed_version"], "1.51.0")
+        self.assertEqual(data["current_version"], "1.51.0")
         self.assertFalse(data["drifted"])
         self.assertEqual(data["added"], [])
         self.assertEqual(data["removed"], [])
@@ -6929,6 +6929,187 @@ class TestSkillGateDryRun(unittest.TestCase):
         self.assertIn("preview that repair", render_skill())
 
 
+
+class TestSkillGateBackup(unittest.TestCase):
+    """v1.51.0: `skill --gate --check --fix --backup` keeps each
+    existing copy the fix overwrites beside it as <path>.bak, so a
+    hand-edited vendored copy is never lost to the repair."""
+
+    def _tmp_cwd(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prev = os.getcwd(); os.chdir(tmp.name)
+        self.addCleanup(os.chdir, prev)
+
+    def _run(self, argv):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(argv)
+        return buf.getvalue()
+
+    def _write(self, path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_stale_copy_backed_up_byte_for_byte(self):
+        self._tmp_cwd()
+        os.makedirs("vendor")
+        with open("vendor/SKILL.md", "wb") as f:
+            f.write(b"hand edits \xff\xfe\n")
+        from promptsmith.skill_gate import fix_drift_detailed
+        fixed, errors, backups = fix_drift_detailed(
+            ["vendor/SKILL.md"], backup=True)
+        self.assertEqual(fixed, ["vendor/SKILL.md"])
+        self.assertEqual(errors, [])
+        self.assertEqual(backups, ["vendor/SKILL.md.bak"])
+        with open("vendor/SKILL.md.bak", "rb") as f:
+            self.assertEqual(f.read(), b"hand edits \xff\xfe\n")
+        with open("vendor/SKILL.md", encoding="utf-8") as f:
+            self.assertEqual(f.read(), render_skill())
+
+    def test_missing_copy_gets_no_backup(self):
+        self._tmp_cwd()
+        from promptsmith.skill_gate import fix_drift_detailed
+        fixed, errors, backups = fix_drift_detailed(
+            ["vendor/SKILL.md"], backup=True)
+        self.assertEqual(fixed, ["vendor/SKILL.md"])
+        self.assertEqual(backups, [])
+        self.assertFalse(os.path.exists("vendor/SKILL.md.bak"))
+
+    def test_fresh_copy_untouched_no_backup(self):
+        self._tmp_cwd()
+        self._write("vendor/SKILL.md", render_skill())
+        from promptsmith.skill_gate import fix_drift_detailed
+        fixed, errors, backups = fix_drift_detailed(
+            ["vendor/SKILL.md"], backup=True)
+        self.assertEqual((fixed, errors, backups), ([], [], []))
+        self.assertFalse(os.path.exists("vendor/SKILL.md.bak"))
+
+    def test_default_fix_writes_no_backup_and_old_api_holds(self):
+        self._tmp_cwd()
+        self._write("vendor/SKILL.md", "old\n")
+        from promptsmith.skill_gate import fix_drift
+        fixed, errors = fix_drift(["vendor/SKILL.md"])
+        self.assertEqual(fixed, ["vendor/SKILL.md"])
+        self.assertEqual(errors, [])
+        self.assertFalse(os.path.exists("vendor/SKILL.md.bak"))
+
+    def test_unwritable_backup_leaves_original_alone(self):
+        self._tmp_cwd()
+        self._write("vendor/SKILL.md", "hand edits\n")
+        os.makedirs("vendor/SKILL.md.bak")
+        from promptsmith.skill_gate import fix_drift_detailed
+        fixed, errors, backups = fix_drift_detailed(
+            ["vendor/SKILL.md"], backup=True)
+        self.assertEqual(fixed, [])
+        self.assertEqual(backups, [])
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["path"], "vendor/SKILL.md")
+        with open("vendor/SKILL.md") as f:
+            self.assertEqual(f.read(), "hand edits\n")
+
+    def test_fix_gate_and_payload_carry_backups(self):
+        self._tmp_cwd()
+        self._write("vendor/SKILL.md", "old\n")
+        from promptsmith.skill_gate import fix_gate, gate_check_payload
+        check = fix_gate([], ["vendor/SKILL.md"], backup=True)
+        self.assertEqual(check["backups"], ["vendor/SKILL.md.bak"])
+        self.assertTrue(check["summary"]["passed"])
+        payload = gate_check_payload(check)
+        self.assertEqual(payload["backups"], ["vendor/SKILL.md.bak"])
+
+    def test_plain_fix_payload_has_no_backups_key(self):
+        self._tmp_cwd()
+        payload = json.loads(self._run(
+            ["skill", "--gate", "--check", "--fix", "--json"]))
+        self.assertNotIn("backups", payload)
+        self.assertNotIn("would_backup", payload)
+
+    def test_cli_backup_text_names_bak(self):
+        self._tmp_cwd()
+        self._write("skills/promptsmith/SKILL.md", "old\n")
+        out = self._run(["skill", "--gate", "--check", "--fix",
+                         "--backup"])
+        self.assertIn("re-exported", out)
+        self.assertIn("skills/promptsmith/SKILL.md.bak: "
+                      "previous copy kept here", out)
+        self.assertIn("Gate: PASS", out)
+        with open("skills/promptsmith/SKILL.md.bak") as f:
+            self.assertEqual(f.read(), "old\n")
+
+    def test_cli_backup_json(self):
+        self._tmp_cwd()
+        self._write("skills/promptsmith/SKILL.md", "old\n")
+        payload = json.loads(self._run(
+            ["skill", "--gate", "--check", "--fix", "--backup",
+             "--json"]))
+        self.assertEqual(payload["backups"],
+                         ["skills/promptsmith/SKILL.md.bak"])
+        self.assertTrue(payload["ok"])
+
+    def test_dry_run_backup_previews_writes_nothing(self):
+        self._tmp_cwd()
+        self._write("skills/promptsmith/SKILL.md", "old\n")
+        buf = io.StringIO()
+        from promptsmith.cli import main
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                main(["skill", "--gate", "--check", "--fix",
+                      "--backup", "--dry-run"])
+        out = buf.getvalue()
+        self.assertIn("would keep the previous copy here", out)
+        self.assertIn("nothing written", out)
+        self.assertFalse(os.path.exists(
+            "skills/promptsmith/SKILL.md.bak"))
+        with open("skills/promptsmith/SKILL.md") as f:
+            self.assertEqual(f.read(), "old\n")
+
+    def test_dry_run_backup_json_would_backup(self):
+        self._tmp_cwd()
+        self._write("skills/promptsmith/SKILL.md", "old\n")
+        buf = io.StringIO()
+        from promptsmith.cli import main
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                main(["skill", "--gate", "--check", "--fix",
+                      "--backup", "--dry-run", "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["would_backup"],
+                         ["skills/promptsmith/SKILL.md.bak"])
+        self.assertNotIn("backups", payload)
+        self.assertFalse(os.path.exists(
+            "skills/promptsmith/SKILL.md.bak"))
+
+    def test_backup_only_with_gate_check_fix(self):
+        self._tmp_cwd()
+        for argv in (["skill", "--gate", "--check", "--backup"],
+                     ["skill", "--gate", "--fix", "--backup"],
+                     ["skill", "--check", "--fix", "--backup"],
+                     ["skill", "--backup"]):
+            with self.assertRaises(SystemExit) as cm:
+                self._run(argv)
+            self.assertEqual(cm.exception.code, 1)
+
+    def test_backup_config_paths_and_exported_skill_docs(self):
+        self._tmp_cwd()
+        self._write("skills/py-helper/SKILL.md",
+                    TestSkillEnhance.GOOD_SKILL)
+        self._write("vendor/SKILL.md", "old\n")
+        self._write("gate.json", json.dumps(
+            {"paths": ["skills"], "drift": ["vendor/SKILL.md"]}))
+        payload = json.loads(self._run(
+            ["skill", "--gate", "--check", "--fix", "--backup",
+             "--config", "gate.json", "--json"]))
+        self.assertEqual(payload["backups"], ["vendor/SKILL.md.bak"])
+        with open("vendor/SKILL.md.bak") as f:
+            self.assertEqual(f.read(), "old\n")
+        self.assertIn("`--backup`", render_skill())
+        self.assertIn("local edits to a vendored copy survive",
+                      render_skill())
+
+
 class TestShowcase(unittest.TestCase):
     """docs/index.html is the public demo page: it must track the real tool —
     current version, current test count, and every CLI command.
@@ -6951,7 +7132,7 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="632">632</strong>', self.page)
+        self.assertIn('<strong data-count="645">645</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):

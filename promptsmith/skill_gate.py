@@ -38,8 +38,12 @@ Grading and checking never write. The one exception is explicit:
 copy in place, then re-runs the gate so the verdict describes the
 state after the fix. Add `--dry-run` to preview that repair first —
 every copy `--fix` would re-export is named, nothing is written, and
-the verdict still describes the state as it stands. `skill-enhance`
-is still the command that fixes a weak skill's content.
+the verdict still describes the state as it stands. Add `--backup`
+and every existing copy `--fix` overwrites is first kept beside it
+as `<path>.bak` (the same naming `skill-enhance --in-place` uses),
+so a hand-edited vendored copy is never lost to the repair; a
+missing copy has nothing to back up. `skill-enhance` is still the
+command that fixes a weak skill's content.
 """
 
 import json
@@ -171,7 +175,10 @@ def check_drift(paths):
                 "error": f"no skill file at {path}",
             })
             continue
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
+            # Unreadable includes not-UTF-8: a corrupted vendored
+            # copy is drift to repair (with --backup keeping its
+            # exact bytes), never a crash.
             from .skills import _skill_version
             results.append({
                 "path": path,
@@ -253,16 +260,21 @@ def check_gate(config_drift=None, cli_drift=(), no_drift=False):
             "summary": drift_summary(results)}
 
 
-def fix_drift(paths):
+def fix_drift_detailed(paths, backup=False):
     """Re-export every stale or missing copy in `paths`, in place.
 
     In-sync copies are untouched (mtime included). Parents are
     created for a missing copy. A copy that cannot be written — a
     folder where a file belongs, a read-only path — lands in
-    `fix_errors`, never a crash. Returns (fixed, fix_errors).
+    `fix_errors`, never a crash. With `backup`, an existing copy is
+    first copied byte-for-byte to `<path>.bak`; if that backup
+    cannot be written the copy is left alone and the failure lands
+    in `fix_errors` — the repair never destroys the only copy of a
+    hand-edited file. A missing copy has nothing to back up.
+    Returns (fixed, fix_errors, backups).
     """
     from .skills import render_skill
-    fixed, fix_errors = [], []
+    fixed, fix_errors, backups = [], [], []
     for result in check_drift(paths):
         if not result["drifted"]:
             continue
@@ -271,27 +283,50 @@ def fix_drift(paths):
             parent = os.path.dirname(path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
+            if backup and os.path.isfile(path):
+                with open(path, "rb") as f:
+                    previous = f.read()
+                with open(path + ".bak", "wb") as f:
+                    f.write(previous)
+                backups.append(path + ".bak")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(render_skill())
         except OSError as e:
             fix_errors.append({"path": path, "error": str(e)})
             continue
         fixed.append(path)
+    return fixed, fix_errors, backups
+
+
+def fix_drift(paths):
+    """Re-export stale or missing copies; (fixed, fix_errors).
+
+    The long-standing two-value form, kept for existing callers —
+    `fix_drift_detailed` is the same repair with the opt-in
+    `.bak` backup of each overwritten copy.
+    """
+    fixed, fix_errors, _ = fix_drift_detailed(paths)
     return fixed, fix_errors
 
 
-def fix_gate(config_drift=None, cli_drift=(), no_drift=False):
+def fix_gate(config_drift=None, cli_drift=(), no_drift=False,
+             backup=False):
     """Fix the gate's guarded copies, then re-run the gate.
 
     The returned check describes the state AFTER the fix, plus
     `fixed` (copies re-exported) and `fix_errors` (copies that
-    could not be written, still drifted in the verdict).
+    could not be written, still drifted in the verdict). With
+    `backup`, it also carries `backups` — the `.bak` file kept
+    beside every existing copy the fix overwrote.
     """
     paths = resolve_gate_drift(config_drift, cli_drift, no_drift)
-    fixed, fix_errors = fix_drift(paths)
+    fixed, fix_errors, backups = fix_drift_detailed(
+        paths, backup=backup)
     check = check_gate(config_drift, cli_drift, no_drift)
     check["fixed"] = fixed
     check["fix_errors"] = fix_errors
+    if backup:
+        check["backups"] = backups
     return check
 
 
@@ -307,24 +342,36 @@ def gate_check_payload(check):
     if "fixed" in check:
         envelope["fixed"] = check["fixed"]
         envelope["fix_errors"] = check["fix_errors"]
+    if "backups" in check:
+        envelope["backups"] = check["backups"]
     if "would_fix" in check:
         envelope["would_fix"] = check["would_fix"]
         envelope["dry_run"] = True
+    if "would_backup" in check:
+        envelope["would_backup"] = check["would_backup"]
     return envelope
 
 
-def preview_fix_gate(config_drift=None, cli_drift=(), no_drift=False):
+def preview_fix_gate(config_drift=None, cli_drift=(), no_drift=False,
+                     backup=False):
     """What --fix would repair, without writing a byte.
 
     The check describes the state as it stands — a stale or missing
     copy still fails the gate — plus `would_fix`, the exact copies
     `--fix` would re-export, so the repair can be reviewed (or a CI
-    job can report it) before anything on disk changes.
+    job can report it) before anything on disk changes. With
+    `backup`, it also carries `would_backup` — the `.bak` file
+    each existing overwritten copy would be kept as (a missing
+    copy would get none).
     """
     check = check_gate(config_drift, cli_drift, no_drift)
     check["would_fix"] = [r["path"] for r in check["results"]
                           if r["drifted"]]
     check["dry_run"] = True
+    if backup:
+        check["would_backup"] = [path + ".bak"
+                                 for path in check["would_fix"]
+                                 if os.path.isfile(path)]
     return check
 
 
@@ -332,6 +379,8 @@ def format_gate_preview(check):
     """What --fix would repair, then the gate verdict as it stands."""
     lines = [f"  {path}: would re-export (was stale or missing)"
              for path in check.get("would_fix", [])]
+    lines += [f"  {path}: would keep the previous copy here"
+              for path in check.get("would_backup", [])]
     if lines:
         lines.append("Dry run — nothing written. Re-run without "
                      "--dry-run to apply the fix.")
@@ -344,6 +393,8 @@ def format_gate_fix(check):
     lines = []
     for path in check.get("fixed", []):
         lines.append(f"  {path}: re-exported (was stale or missing)")
+    for path in check.get("backups", []):
+        lines.append(f"  {path}: previous copy kept here")
     for entry in check.get("fix_errors", []):
         lines.append(f"  {entry['path']}: could not fix — "
                      f"{entry['error']}")

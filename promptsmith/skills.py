@@ -311,7 +311,10 @@ def _workflow_section():
         "guarded copy in place, then re-runs the gate, so the "
         "verdict describes the state after the repair — and add "
         "`--dry-run` to preview that repair first: every copy "
-        "`--fix` would re-export is named, nothing is written.\n"
+        "`--fix` would re-export is named, nothing is written. "
+        "Add `--backup` and each existing copy the fix overwrites "
+        "is kept beside it with a `.bak` suffix first, so local "
+        "edits to a vendored copy survive the repair.\n"
     )
 
 

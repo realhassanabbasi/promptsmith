@@ -42,8 +42,13 @@ the verdict still describes the state as it stands. Add `--backup`
 and every existing copy `--fix` overwrites is first kept beside it
 as `<path>.bak` (the same naming `skill-enhance --in-place` uses),
 so a hand-edited vendored copy is never lost to the repair; a
-missing copy has nothing to back up. `skill-enhance` is still the
-command that fixes a weak skill's content.
+missing copy has nothing to back up. And `--restore` undoes that
+repair: each guarded copy is put back byte-for-byte from its
+`<path>.bak` (kept, not deleted, so the undo can be repeated or
+inspected), then the gate re-runs — a restored hand edit will
+usually drift again, and the verdict says so honestly. Add
+`--dry-run` to preview the restore first. `skill-enhance` is
+still the command that fixes a weak skill's content.
 """
 
 import json
@@ -349,7 +354,109 @@ def gate_check_payload(check):
         envelope["dry_run"] = True
     if "would_backup" in check:
         envelope["would_backup"] = check["would_backup"]
+    if "restored" in check:
+        envelope["restored"] = check["restored"]
+        envelope["restore_errors"] = check["restore_errors"]
+    if "would_restore" in check:
+        envelope["would_restore"] = check["would_restore"]
+        envelope["restore_errors"] = check["restore_errors"]
+        envelope["dry_run"] = True
     return envelope
+
+
+def restore_drift(paths):
+    """Put each guarded copy back from its `<path>.bak`, byte-for-byte.
+
+    The undo for `--fix --backup`: the `.bak` is kept (never
+    deleted), so the restore can be repeated or inspected. A copy
+    already identical to its `.bak` is untouched. A missing `.bak`
+    or an unwritable copy lands in `restore_errors`, never a
+    crash — there is nothing safe to restore from. Returns
+    (restored, restore_errors).
+    """
+    restored, restore_errors = [], []
+    for path in paths:
+        backup_path = path + ".bak"
+        try:
+            with open(backup_path, "rb") as f:
+                previous = f.read()
+            current = None
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    current = f.read()
+            if current == previous:
+                continue
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(previous)
+        except FileNotFoundError:
+            restore_errors.append({
+                "path": path,
+                "error": f"no backup at {backup_path} — nothing "
+                         "to restore from (run --fix --backup "
+                         "first, or the copy was never repaired)"})
+            continue
+        except OSError as e:
+            restore_errors.append({"path": path, "error": str(e)})
+            continue
+        restored.append(path)
+    return restored, restore_errors
+
+
+def restore_gate(config_drift=None, cli_drift=(), no_drift=False):
+    """Restore the gate's guarded copies, then re-run the gate.
+
+    The returned check describes the state AFTER the restore, plus
+    `restored` and `restore_errors`. A restored hand edit usually
+    drifts from the fresh export again — the verdict reports that
+    honestly instead of pretending the undo made the gate pass.
+    """
+    paths = resolve_gate_drift(config_drift, cli_drift, no_drift)
+    restored, restore_errors = restore_drift(paths)
+    check = check_gate(config_drift, cli_drift, no_drift)
+    check["restored"] = restored
+    check["restore_errors"] = restore_errors
+    return check
+
+
+def preview_restore_gate(config_drift=None, cli_drift=(),
+                         no_drift=False):
+    """What --restore would put back, without writing a byte.
+
+    `would_restore` names every copy whose `.bak` differs from it;
+    copies with no `.bak` land in `restore_errors` so the preview
+    names the same blockers the real restore would hit.
+    """
+    paths = resolve_gate_drift(config_drift, cli_drift, no_drift)
+    check = check_gate(config_drift, cli_drift, no_drift)
+    would_restore, restore_errors = [], []
+    for path in paths:
+        backup_path = path + ".bak"
+        try:
+            with open(backup_path, "rb") as f:
+                previous = f.read()
+            current = None
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    current = f.read()
+        except FileNotFoundError:
+            restore_errors.append({
+                "path": path,
+                "error": f"no backup at {backup_path} — nothing "
+                         "to restore from (run --fix --backup "
+                         "first, or the copy was never repaired)"})
+            continue
+        except OSError as e:
+            restore_errors.append({"path": path, "error": str(e)})
+            continue
+        if current != previous:
+            would_restore.append(path)
+    check["would_restore"] = would_restore
+    check["restore_errors"] = restore_errors
+    check["dry_run"] = True
+    return check
 
 
 def preview_fix_gate(config_drift=None, cli_drift=(), no_drift=False,
@@ -397,6 +504,35 @@ def format_gate_fix(check):
         lines.append(f"  {path}: previous copy kept here")
     for entry in check.get("fix_errors", []):
         lines.append(f"  {entry['path']}: could not fix — "
+                     f"{entry['error']}")
+    if lines:
+        lines.append(format_gate_check(check))
+        return "\n".join(lines)
+    return format_gate_check(check)
+
+
+def format_gate_restore_preview(check):
+    """What --restore would put back, then the verdict as it stands."""
+    lines = [f"  {path}: would restore from {path}.bak"
+             for path in check.get("would_restore", [])]
+    for entry in check.get("restore_errors", []):
+        lines.append(f"  {entry['path']}: could not restore — "
+                     f"{entry['error']}")
+    if check.get("would_restore"):
+        lines.append("Dry run — nothing written. Re-run without "
+                     "--dry-run to apply the restore.")
+    if lines:
+        lines.append(format_gate_check(check))
+        return "\n".join(lines)
+    return format_gate_check(check)
+
+
+def format_gate_restore(check):
+    """What --restore put back (or could not), then the verdict."""
+    lines = [f"  {path}: restored from {path}.bak"
+             for path in check.get("restored", [])]
+    for entry in check.get("restore_errors", []):
+        lines.append(f"  {entry['path']}: could not restore — "
                      f"{entry['error']}")
     if lines:
         lines.append(format_gate_check(check))

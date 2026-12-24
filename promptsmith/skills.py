@@ -314,7 +314,12 @@ def _workflow_section():
         "`--fix` would re-export is named, nothing is written. "
         "Add `--backup` and each existing copy the fix overwrites "
         "is kept beside it with a `.bak` suffix first, so local "
-        "edits to a vendored copy survive the repair.\n"
+        "edits to a vendored copy survive the repair. And "
+        "`skill --gate --check --restore` undoes that repair: "
+        "each guarded copy is put back byte-for-byte from its "
+        "`.bak` (kept, not deleted), `--dry-run` previews it, "
+        "and the gate verdict then describes the restored state "
+        "honestly — a restored hand edit usually drifts again.\n"
     )
 
 

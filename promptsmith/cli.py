@@ -36,7 +36,11 @@ from .skill_gate import (DEFAULT_DRIFT_PATHS, DEFAULT_MIN_SCORE,
                          check_drift, check_gate, drift_payload,
                          fix_drift_detailed, fix_gate, format_gate_check,
                          format_gate_fix, format_gate_preview,
+                         format_gate_restore,
+                         format_gate_restore_preview,
                          gate_check_payload, preview_fix_gate,
+                         preview_restore_gate, restore_drift,
+                         restore_gate,
                          resolve_gate_drift,
                          drift_summary, gate_payload, gate_summary,
                          load_gate_config, render_precommit_hook,
@@ -928,12 +932,32 @@ def cmd_skill(args):
               "then re-runs the gate. Plain --check stays read-only.",
               file=sys.stderr)
         sys.exit(1)
+    if getattr(args, "restore", False) and not (
+            args.gate and args.check):
+        print("Error: --restore only works with --gate --check "
+              "— it puts each guarded copy back byte-for-byte "
+              "from its <path>.bak, undoing a --fix --backup, "
+              "then re-runs the gate. Plain --check stays "
+              "read-only.",
+              file=sys.stderr)
+        sys.exit(1)
+    if getattr(args, "restore", False) and (
+            getattr(args, "fix", False)
+            or getattr(args, "backup", False)):
+        print("Error: --restore undoes a repair, so it does not "
+              "combine with --fix or --backup — restore first, "
+              "review the verdict, then fix again if you still "
+              "want the fresh export.",
+              file=sys.stderr)
+        sys.exit(1)
     if getattr(args, "dry_run", False) and not (
             args.gate and args.check
-            and getattr(args, "fix", False)):
+            and (getattr(args, "fix", False)
+                 or getattr(args, "restore", False))):
         print("Error: --dry-run only works with --gate --check "
-              "--fix — it previews the repair, naming every copy "
-              "--fix would re-export, and writes nothing.",
+              "--fix or --gate --check --restore — it previews "
+              "the repair or the restore, naming every copy it "
+              "would touch, and writes nothing.",
               file=sys.stderr)
         sys.exit(1)
     if getattr(args, "backup", False) and not (
@@ -1055,7 +1079,16 @@ def cmd_skill(args):
                 args.fail = True
                 _cmd_skill_check_config(args, effective, min_score)
                 return
-            if getattr(args, "fix", False) and getattr(
+            if getattr(args, "restore", False) and getattr(
+                    args, "dry_run", False):
+                check = preview_restore_gate(
+                    config["drift"] if config is not None else None,
+                    args.drift, args.no_drift)
+            elif getattr(args, "restore", False):
+                check = restore_gate(
+                    config["drift"] if config is not None else None,
+                    args.drift, args.no_drift)
+            elif getattr(args, "fix", False) and getattr(
                     args, "dry_run", False):
                 check = preview_fix_gate(
                     config["drift"] if config is not None else None,
@@ -1072,13 +1105,19 @@ def cmd_skill(args):
                     args.drift, args.no_drift)
             if args.json:
                 print(json.dumps(gate_check_payload(check), indent=2))
+            elif getattr(args, "restore", False) and getattr(
+                    args, "dry_run", False):
+                print(format_gate_restore_preview(check))
+            elif getattr(args, "restore", False):
+                print(format_gate_restore(check))
             elif getattr(args, "dry_run", False):
                 print(format_gate_preview(check))
             elif getattr(args, "fix", False):
                 print(format_gate_fix(check))
             else:
                 print(format_gate_check(check))
-            if not check["summary"]["passed"]:
+            if not check["summary"]["passed"] or check.get(
+                    "restore_errors"):
                 sys.exit(1)
             return
         print(render_workflow(min_score, paths, drift))
@@ -1417,6 +1456,22 @@ def _cmd_skill_check_config(args, config, min_score):
     # fresh export, not the stale one it just replaced.
     fixed, fix_errors, would_fix = [], [], []
     backups, would_backup = [], []
+    restored, restore_errors, would_restore = [], [], []
+    if getattr(args, "restore", False):
+        _restore_paths = list(config["drift"] or [])
+        for _p in args.drift:
+            if _p not in _restore_paths:
+                _restore_paths.append(_p)
+        if getattr(args, "dry_run", False):
+            _preview = preview_restore_gate(
+                config["drift"], args.drift, False)
+            would_restore = _preview["would_restore"]
+            restore_errors = _preview["restore_errors"]
+        else:
+            # Restore BEFORE grading, so a config folder holding
+            # the vendored copy grades the restored hand edit.
+            restored, restore_errors = restore_drift(
+                _restore_paths)
     if getattr(args, "fix", False):
         _fix_paths = list(config["drift"] or [])
         for _p in args.drift:
@@ -1504,7 +1559,8 @@ def _cmd_skill_check_config(args, config, min_score):
         if not args.json and not report_only:
             for result in drift_results:
                 _print_drift(result["path"], result)
-    passed = not all_below and not drift_failed
+    passed = (not all_below and not drift_failed
+              and not restore_errors)
     if args.json:
         envelope = {"min_score": min_score,
                     "passed": passed,
@@ -1512,6 +1568,14 @@ def _cmd_skill_check_config(args, config, min_score):
                     "checks": payloads}
         if drift_results:
             envelope["drift"] = drift_payload(drift_results)
+        if getattr(args, "restore", False) and getattr(
+                args, "dry_run", False):
+            envelope["would_restore"] = would_restore
+            envelope["restore_errors"] = restore_errors
+            envelope["dry_run"] = True
+        elif getattr(args, "restore", False):
+            envelope["restored"] = restored
+            envelope["restore_errors"] = restore_errors
         if getattr(args, "fix", False) and getattr(
                 args, "dry_run", False):
             envelope["would_fix"] = would_fix
@@ -1536,7 +1600,8 @@ def _cmd_skill_check_config(args, config, min_score):
         print(json.dumps(report, indent=2))
     elif junit_report is not None:
         print(junit_report)
-    elif any_checked or fixed or fix_errors or would_fix:
+    elif (any_checked or fixed or fix_errors or would_fix
+            or restored or restore_errors or would_restore):
         for path in would_fix:
             print(f"  {path}: would re-export "
                   f"(was stale or missing)")
@@ -1552,6 +1617,16 @@ def _cmd_skill_check_config(args, config, min_score):
         for entry in fix_errors:
             print(f"  {entry['path']}: could not fix — "
                   f"{entry['error']}")
+        for path in would_restore:
+            print(f"  {path}: would restore from {path}.bak")
+        if would_restore:
+            print("Dry run — nothing written. Re-run without "
+                  "--dry-run to apply the restore.")
+        for path in restored:
+            print(f"  {path}: restored from {path}.bak")
+        for entry in restore_errors:
+            print(f"  {entry['path']}: could not restore — "
+                  f"{entry['error']}")
         if drift_failed:
             print(f"Drifted: {', '.join(drift['drifted'])}")
             if drift["errors"]:
@@ -1563,7 +1638,8 @@ def _cmd_skill_check_config(args, config, min_score):
         print("\n".join(lines))
     if text and not args.json:
         print(f"\n{text}")
-    if args.fail and (all_below or drift_failed):
+    if args.fail and (all_below or drift_failed
+                      or restore_errors):
         sys.exit(1)
 
 
@@ -1967,7 +2043,15 @@ def build_parser():
                    help="With --gate --check --fix: preview the "
                         "repair — name every copy --fix would "
                         "re-export, write nothing, and report the "
-                        "gate verdict as it stands")
+                        "gate verdict as it stands. With --restore: "
+                        "preview the restore the same way")
+    k.add_argument("--restore", action="store_true",
+                   help="With --gate --check: undo a --fix "
+                        "--backup — put each guarded copy back "
+                        "byte-for-byte from its <path>.bak (kept, "
+                        "not deleted), then re-run the gate; "
+                        "--dry-run previews it. Does not combine "
+                        "with --fix or --backup")
     k.add_argument("--backup", action="store_true",
                    help="With --gate --check --fix: keep each "
                         "existing copy --fix overwrites beside it "

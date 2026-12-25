@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-658%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-671%20passing-brightgreen?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20browser-black?style=flat-square)](https://realhassanabbasi.github.io/promptsmith/)
 
 **Turn rough prompts into engineered ones.** Paste in *"help me with python"*, get back a structured prompt with a role, context slots, requirements, output format, and guardrails — scored before and after. Works **offline**, with **zero dependencies**.
@@ -29,6 +29,7 @@ Small vague prompts get small vague answers. PromptSmith applies the checklist e
 - **`stats`** — the whole picture in one glance: total runs and prompts tracked, average/best/worst score, per-intent averages, and library totals (names, versions, best prompt) — `report` shows trends per prompt, `stats` shows the project (`--tags a,b` scopes both halves to one tag, `--json` for dashboards)
 - **`library`** — save named prompts as versioned library entries (`save NAME "prompt"`; `--improve` saves the enhanced version too): `library` lists each name's versions/last/best, `library NAME` shows its full version history — your best-scoring prompt is always one glance away (`--tags`, `--json`). Re-saving the exact same prompt text under the same name is refused (it would only double an entry) unless `--force` is given; rollback is exempt, since restoring a version is intentional
 - **`tags`** — list every tag in the library with its counts: how many prompt names carry it, how many versions carry it, and the best score among them — so you filter by a tag that exists instead of guessing one (`--json` for scripts). An empty library gets an honest one-liner, not an empty table
+- **`lint`** — CI gate for prompt files kept in a repo: `lint prompts/` scores every `.md`/`.txt`/`.prompt` file (recursive, hidden folders skipped) on the same 5-check rubric, names each failure's weakest check with its fixes, and exits 1 when any file is below `--min` (default 70) — a pull request that weakens a prompt fails the same way one that breaks a test does (`--json` for dashboards). Empty and non-UTF-8 files fail plainly, never crash; no prompt files found is a failure, not a silent pass
 - **`check`** — regression guard for your saved library: re-scores every prompt against its recorded best and flags regressions (rubric upgrades can't silently change what your prompts score); `--fail-on-regression` exits 1 for CI, `--tags a,b` scopes the guard to one tag (so CI can guard just the production prompts), `--json` for dashboards
 - **`audit`** — library health check for the mess `check` never sees: the same prompt saved under two names, keepers whose best version is still weak (below `--weak`, default 50 — the rubric's weak/okay line), names with no tags, and prompts never run through `--improve` — each finding comes with its fix (`--fail` exits 1 for CI, `--json` for dashboards). An empty library gets an honest one-liner, a clean library gets a clean bill of health
 - **`doctor`** — folder-integrity check for the `.promptsmith` data files themselves: `history.jsonl` and `library.jsonl` are hand-editable JSONL, so a killed process or a stray edit can leave a half-written line, a record missing its score, or a random file in the folder — the loaders silently skip bad lines, so the damage is invisible until a trend or a version goes missing. `doctor` reports every bad line by number and names stray files; `--fix` drops the bad lines after writing a `.bak` backup of each repaired file (healthy files are never touched, stray files are never deleted — you decide) (`--fail` exits 1 for CI, `--json` for dashboards). No folder yet gets an honest one-liner, a clean folder gets a clean bill of health
@@ -84,6 +85,9 @@ promptsmith compare prompt_v1.txt prompt_v2.txt
 # see exactly what changed, word by word
 promptsmith diff prompt_v1.txt prompt_v2.txt
 promptsmith enhance "help me with python" --diff   # also on compare via --diff
+
+# gate prompt files in a repo (CI: exit 1 below the bar)
+promptsmith lint prompts/ --min 70
 
 # track scores over time, then see the trend
 promptsmith score "help me with python" --log
@@ -402,6 +406,40 @@ Saved tags: poetry, coding, debug.
 `check NAME --tags ...` shows that name's health only if it carries one of
 the tags, and says so plainly when it doesn't. A name's recorded best still
 counts every version — the filter applies after scoring, never before.
+
+## Lint prompt files
+
+`check` guards the saved library; `lint` guards the prompt *files* you keep
+in git next to the code. Point it at files or folders — folders are walked
+recursively for `.md`, `.txt` and `.prompt` files (hidden folders like
+`.git` are skipped), each file is scored whole on the same 5-check rubric,
+and the command exits 1 when any file is below `--min` (default 70), so CI
+fails a pull request that weakens a prompt the same way it fails one that
+breaks a test.
+
+Real output:
+
+```
+$ promptsmith lint prompts/
+
+Linting 2 prompt file(s), minimum 70/100
+  PASS  prompts/good.md  88/100 (excellent)
+  FAIL  prompts/weak.md  37/100 (weak)  weakest: context 3/20
+        • Too short to carry context. Add 2-3 sentences of background.
+        • Be specific: names, numbers, versions, examples of what 'good' looks like.
+        • Say what the answer should look like: bullets, table, code, steps…
+        • Add one guardrail: tone, length limit, or 'say when unsure'.
+1/2 passed, average 62.5/100 — BELOW THE BAR
+```
+
+- `lint PATH...` — files and/or folders; an explicit file is taken as given,
+  whatever its suffix; duplicates are linted once
+- `lint prompts/ --min 85` — raise the bar to the excellent line
+- `lint prompts/ --json` — machine-readable `{min, files, total, passed,
+  failed, average, ok}` for dashboards
+- Empty and non-UTF-8 files fail with the reason named, never a crash; a
+  folder with no prompt files fails too — a gate that checks nothing must
+  not pass silently
 
 ## Refresh the library
 
@@ -1718,10 +1756,11 @@ promptsmith/
 ├── promptsmith/
 │   ├── __init__.py        # public API
 │   ├── __main__.py        # `python -m promptsmith`
-│   ├── cli.py             # argparse CLI (score/enhance/batch/templates/interactive/skill/skill-enhance/compare/diff/report/stats/improve/save/library/rollback/search/tokens/cost/check/audit/doctor/export/init/import/delete/rename/refresh/prune)
+│   ├── cli.py             # argparse CLI (score/enhance/batch/templates/interactive/skill/skill-enhance/compare/diff/report/stats/improve/save/library/rollback/search/tokens/cost/check/audit/doctor/export/init/import/delete/rename/refresh/prune/lint)
 │   ├── audit.py           # `promptsmith audit` — duplicates, weak keepers, untagged and never-improved prompts
 │   ├── doctor.py          # `promptsmith doctor` — folder integrity: corrupt/incomplete lines, stray files, --fix with .bak backup
 │   ├── check.py           # `promptsmith check` — re-score the library, flag regressions
+│   ├── lint.py            # `promptsmith lint` — score prompt files in a repo, exit 1 below --min (CI gate)
 │   ├── refresh.py         # `promptsmith refresh` — re-improve every saved prompt, save better rebuilds as new versions
 │   ├── prune.py           # `promptsmith prune` — keep the best N versions per name, drop old history (undatable records never deleted)
 │   ├── cost.py            # `promptsmith cost` — offline API cost estimates (11-model price snapshot)
@@ -1755,7 +1794,7 @@ promptsmith/
 │   └── data/
 │       └── training_prompts.json  # labeled set (94 prompts, 8 intents)
 ├── tests/
-│   └── test_promptsmith.py  # 658 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, skill-gate-drift, skill-gate-default-drift, skill-gate-drift-paths, skill-check-drift-paths, skill-gate-check, skill-gate-fix, skill-gate-dry-run, skill-gate-backup, skill-gate-restore, annotations, summary, sarif, junit, skill-diff)
+│   └── test_promptsmith.py  # 671 unit tests (scorer, classifier, enhancer, CLI, batch, packaging, skill, compare, diff, history, improve, library, tokens, cost, check, export, init, import, stats, rollback, search, delete, rename, duplicate-guard, library-tags, check-tags, export-tags, stats-tags, tags, batch-log, showcase, refresh, prune, audit, doctor, skill-enhance, skill-self-check, skill-batch, skill-check, skill-gate, skill-gate-drift, skill-gate-default-drift, skill-gate-drift-paths, skill-check-drift-paths, skill-gate-check, skill-gate-fix, skill-gate-dry-run, skill-gate-backup, skill-gate-restore, annotations, summary, sarif, junit, skill-diff, lint)
 ├── docs/
 │   └── index.html         # live interactive showcase (score/enhance/compare in-browser + full 29-command loop)
 ├── examples/

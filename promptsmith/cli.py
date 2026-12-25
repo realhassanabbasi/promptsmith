@@ -21,6 +21,8 @@ from .importing import import_file
 from .history import load_history, log_score, trend, verdict
 from .improve import improve_prompt, what_improved
 from .init import init_project
+from .lint import DEFAULT_MIN as LINT_DEFAULT_MIN
+from .lint import format_lint, lint_paths
 from .library import (entries_for, filter_by_tags, library_path,
                       load_library, save_entry, summarize, tag_summary)
 from .prune import (DEFAULT_HISTORY_DAYS, DEFAULT_KEEP, prune_history,
@@ -1907,6 +1909,26 @@ def cmd_import(args):
           f"({report['skipped']} skipped as duplicates).")
 
 
+def cmd_lint(args):
+    """Score prompt files in a repo; exit 1 when any is below --min."""
+    try:
+        summary = lint_paths(args.paths, minimum=args.min)
+    except FileNotFoundError as exc:
+        print(f"No such file or folder: {exc.args[0]}")
+        sys.exit(1)
+    except ValueError as exc:
+        print(str(exc))
+        sys.exit(1)
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print()
+        print(format_lint(summary))
+        print()
+    if not summary["ok"]:
+        sys.exit(1)
+
+
 def cmd_init(args):
     result = init_project(args.dir, bare=args.bare, force=args.force)
     if args.json:
@@ -2353,6 +2375,15 @@ def build_parser():
     ni.add_argument("--json", action="store_true",
                     help="Print the result as machine-readable JSON")
     ni.set_defaults(func=cmd_init)
+
+    li = sub.add_parser("lint", help="Score prompt files in a repo; fail below --min (CI gate)")
+    li.add_argument("paths", nargs="+", metavar="PATH",
+                    help="Prompt files or folders (folders: .md/.txt/.prompt, recursive)")
+    li.add_argument("--min", type=int, default=LINT_DEFAULT_MIN,
+                    help="Minimum score to pass (default: 70)")
+    li.add_argument("--json", action="store_true",
+                    help="Print the lint report as machine-readable JSON")
+    li.set_defaults(func=cmd_lint)
     return p
 
 

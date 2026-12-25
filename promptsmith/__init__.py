@@ -21,6 +21,8 @@ from .importing import import_file, import_payload
 from .init import init_project
 from .history import load_history, log_score, sparkline, trend, verdict
 from .improve import improve_prompt, what_improved
+from .lint import (DEFAULT_MIN as LINT_DEFAULT_MIN, find_prompt_files,
+                   format_lint, lint_file, lint_paths)
 from .library import (entries_for, filter_by_tags, load_library, save_entry,
                       summarize, tag_summary)
 from .prune import prune_history, prune_library, prune_payload
@@ -57,7 +59,7 @@ from .skills import (check_skill, diff_skill, enhance_own_skill, render_skill,
 from .templates import names, placeholders, render, TEMPLATES
 from .tokens import context_share, estimate_tokens, token_report
 
-__version__ = "1.52.0"
+__version__ = "1.53.0"
 __all__ = ["load_default", "predict_intent", "check_library", "check_name", "check_payload", "enhance", "improve_prompt", "what_improved", "score_prompt", "grade", "compare_prompts", "cost_estimate", "cost_report", "known_models", "word_diff", "diff_stats", "render_diff", "diff_payload", "export_json", "export_markdown", "export_payload", "render", "names", "placeholders", "TEMPLATES", "render_skill", "write_skill", "log_score", "load_history", "trend", "sparkline", "verdict", "save_entry", "load_library", "entries_for", "summarize", "filter_by_tags",
     "init_project", "estimate_tokens", "token_report", "context_share",
     "tag_summary", "audit_library", "audit_payload", "find_duplicates",
@@ -85,4 +87,6 @@ __all__ = ["load_default", "predict_intent", "check_library", "check_name", "che
     "annotations_for_folder", "annotations_for_config",
     "summary_for_file", "summary_for_folder", "summary_for_config",
     "sarif_for_file", "sarif_for_folder", "sarif_for_config",
-    "junit_for_file", "junit_for_folder", "junit_for_config"]
+    "junit_for_file", "junit_for_folder", "junit_for_config",
+    "lint_paths", "lint_file", "find_prompt_files", "format_lint",
+    "LINT_DEFAULT_MIN"]

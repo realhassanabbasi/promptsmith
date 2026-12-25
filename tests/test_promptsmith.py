@@ -236,7 +236,7 @@ class TestSkill(unittest.TestCase):
         self.assertTrue(md.startswith("---\n"))
         self.assertIn("name: promptsmith", md)
         self.assertIn("description:", md)
-        self.assertIn("version: 1.52.0", md)
+        self.assertIn("version: 1.53.0", md)
 
     def test_covers_all_five_checks(self):
         md = render_skill()
@@ -310,7 +310,7 @@ class TestSkill(unittest.TestCase):
 
     def test_version_is_1_43_0(self):
         import promptsmith
-        self.assertEqual(promptsmith.__version__, "1.52.0")
+        self.assertEqual(promptsmith.__version__, "1.53.0")
 
 
 class TestCompare(unittest.TestCase):
@@ -4600,7 +4600,7 @@ class TestSkillGateDrift(unittest.TestCase):
     def _stale_path(self):
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.52.0",
+            stale = f.read().replace("version: 1.53.0",
                                      "version: 1.40.0")
         self._write(path, stale)
         return path
@@ -6381,14 +6381,14 @@ class TestSkillDiff(unittest.TestCase):
         self.assertEqual(result["added"], [])
         self.assertEqual(result["removed"], [])
         self.assertEqual(result["changed"], [])
-        self.assertEqual(result["installed_version"], "1.52.0")
-        self.assertEqual(result["current_version"], "1.52.0")
+        self.assertEqual(result["installed_version"], "1.53.0")
+        self.assertEqual(result["current_version"], "1.53.0")
 
     def test_stale_version_drifts(self):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.52.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.53.0", "version: 1.40.0")
         self._write(path, stale)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6401,7 +6401,7 @@ class TestSkillDiff(unittest.TestCase):
         from promptsmith.skills import diff_skill
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            text = f.read().replace("version: 1.52.0\n", "")
+            text = f.read().replace("version: 1.53.0\n", "")
         self._write(path, text)
         result = diff_skill(path)
         self.assertTrue(result["drifted"])
@@ -6462,8 +6462,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         payload = skill_diff_payload(diff_skill(path))
         self.assertEqual(payload["path"], path)
-        self.assertEqual(payload["installed_version"], "1.52.0")
-        self.assertEqual(payload["current_version"], "1.52.0")
+        self.assertEqual(payload["installed_version"], "1.53.0")
+        self.assertEqual(payload["current_version"], "1.53.0")
         self.assertFalse(payload["drifted"])
         self.assertEqual(payload["added"], [])
         self.assertEqual(payload["removed"], [])
@@ -6485,14 +6485,14 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         out = self._run(["skill", "--diff", path])
         self.assertIn("In sync", out)
-        self.assertIn("Installed version: 1.52.0", out)
-        self.assertIn("Current version:   1.52.0", out)
+        self.assertIn("Installed version: 1.53.0", out)
+        self.assertIn("Current version:   1.53.0", out)
 
     def test_cli_diff_drifted_text_and_fail(self):
         from promptsmith.cli import main
         path = self._fresh_path()
         with open(path, encoding="utf-8") as f:
-            stale = f.read().replace("version: 1.52.0", "version: 1.40.0")
+            stale = f.read().replace("version: 1.53.0", "version: 1.40.0")
         self._write(path, stale)
         out = self._run(["skill", "--diff", path])
         self.assertIn("Drifted", out)
@@ -6506,8 +6506,8 @@ class TestSkillDiff(unittest.TestCase):
         path = self._fresh_path()
         data = json.loads(self._run(["skill", "--diff", path, "--json"]))
         self.assertEqual(data["path"], path)
-        self.assertEqual(data["installed_version"], "1.52.0")
-        self.assertEqual(data["current_version"], "1.52.0")
+        self.assertEqual(data["installed_version"], "1.53.0")
+        self.assertEqual(data["current_version"], "1.53.0")
         self.assertFalse(data["drifted"])
         self.assertEqual(data["added"], [])
         self.assertEqual(data["removed"], [])
@@ -7112,7 +7112,7 @@ class TestSkillGateBackup(unittest.TestCase):
 
 
 class TestSkillGateRestore(unittest.TestCase):
-    """v1.52.0: `skill --gate --check --restore` undoes a
+    """v1.53.0: `skill --gate --check --restore` undoes a
     --fix --backup, putting each guarded copy back byte-for-byte
     from its <path>.bak."""
 
@@ -7314,10 +7314,138 @@ class TestShowcase(unittest.TestCase):
         import promptsmith
         self.assertIn(promptsmith.__version__, self.page)
         # the metric renders as <strong data-count="N">N</strong> + "tests passing"
-        self.assertIn('<strong data-count="658">658</strong>', self.page)
+        self.assertIn('<strong data-count="671">671</strong>', self.page)
         self.assertIn("tests passing", self.page)
 
     def test_showcase_documents_every_command(self):
-        self.assertEqual(len(self.commands), 29)
+        self.assertEqual(len(self.commands), 30)
         for cmd in self.commands:
             self.assertIn(cmd, self.page, f"showcase never mentions `{cmd}`")
+
+
+class TestLint(unittest.TestCase):
+    GOOD = ("Write a summary for beginners about photosynthesis in "
+            "5 bullet points, keep it simple and say when unsure.")
+    WEAK = "help essay"
+
+    def _write(self, folder, name, text):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_folder_lint_pass_and_fail(self):
+        from promptsmith.lint import lint_paths
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "good.md", self.GOOD)
+            self._write(d, "weak.md", self.WEAK)
+            summary = lint_paths([d])
+            self.assertEqual((summary["total"], summary["passed"],
+                              summary["failed"]), (2, 1, 1))
+            self.assertFalse(summary["ok"])
+            weak = [r for r in summary["files"] if not r["passed"]][0]
+            self.assertIn(weak["weakest"], weak["breakdown"])
+            self.assertTrue(weak["feedback"])
+
+    def test_all_pass_is_ok_and_average(self):
+        from promptsmith.lint import lint_paths
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "a.txt", self.GOOD)
+            summary = lint_paths([d])
+            self.assertTrue(summary["ok"])
+            self.assertEqual(summary["average"], float(summary["files"][0]["score"]))
+
+    def test_min_threshold_moves_the_bar(self):
+        from promptsmith.lint import lint_paths
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write(d, "weak.md", self.WEAK)
+            self.assertTrue(lint_paths([path], minimum=30)["ok"])
+            self.assertFalse(lint_paths([path], minimum=90)["ok"])
+
+    def test_recursive_and_hidden_and_suffix_rules(self):
+        from promptsmith.lint import find_prompt_files
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "sub/deep.prompt", self.GOOD)
+            self._write(d, ".git/ignored.md", self.GOOD)
+            self._write(d, "notes.py", self.GOOD)
+            found = find_prompt_files([d])
+            self.assertEqual(len(found), 1)
+            self.assertTrue(found[0].endswith("deep.prompt"))
+
+    def test_explicit_file_any_suffix_and_dedupe(self):
+        from promptsmith.lint import find_prompt_files
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write(d, "prompt.custom", self.GOOD)
+            self.assertEqual(find_prompt_files([path, path, d]), [path])
+
+    def test_missing_path_raises(self):
+        from promptsmith.lint import lint_paths
+        with self.assertRaises(FileNotFoundError):
+            lint_paths(["/nope/missing-prompts"])
+
+    def test_empty_and_non_utf8_fail_without_crash(self):
+        from promptsmith.lint import lint_paths
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "empty.md", "  \n")
+            with open(os.path.join(d, "binary.md"), "wb") as f:
+                f.write(b"\xff\xfe\x00bad")
+            summary = lint_paths([d])
+            self.assertEqual(summary["failed"], 2)
+            self.assertEqual({r["error"].split(":")[0] for r in summary["files"]},
+                             {"empty", "unreadable"})
+
+    def test_no_files_is_not_ok(self):
+        from promptsmith.lint import lint_paths, format_lint
+        with tempfile.TemporaryDirectory() as d:
+            summary = lint_paths([d])
+            self.assertFalse(summary["ok"])
+            self.assertIn("No prompt files found", format_lint(summary))
+
+    def test_bad_minimum_raises(self):
+        from promptsmith.lint import lint_paths
+        with self.assertRaises(ValueError):
+            lint_paths(["."], minimum=101)
+
+    def test_format_names_weakest_and_fixes(self):
+        from promptsmith.lint import lint_paths, format_lint
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "weak.md", self.WEAK)
+            out = format_lint(lint_paths([d]))
+            self.assertIn("FAIL", out)
+            self.assertIn("weakest:", out)
+            self.assertIn("BELOW THE BAR", out)
+
+    def test_cli_exit_codes(self):
+        from promptsmith.cli import main
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "good.md", self.GOOD)
+            with contextlib.redirect_stdout(io.StringIO()):
+                main(["lint", d])  # passes: no SystemExit
+            self._write(d, "weak.md", self.WEAK)
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(["lint", d])
+            self.assertEqual(ctx.exception.code, 1)
+
+    def test_cli_json_schema(self):
+        from promptsmith.cli import main
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "good.md", self.GOOD)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main(["lint", d, "--json", "--min", "50"])
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["min"], 50)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["files"][0]["grade"], "excellent")
+
+    def test_cli_missing_path_exits_1_plainly(self):
+        from promptsmith.cli import main
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["lint", "/nope/missing-prompts"])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("No such file or folder", buf.getvalue())
+
